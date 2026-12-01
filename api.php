@@ -203,6 +203,12 @@ $conn->query("CREATE TABLE IF NOT EXISTS users (
     session_token VARCHAR(255) DEFAULT ''
 )");
 
+// Tanggal gabung karyawan (dasar program bonus tahunan). NULL = belum diisi.
+$chkTglGabung = $conn->query("SHOW COLUMNS FROM users LIKE 'tgl_gabung'");
+if ($chkTglGabung && $chkTglGabung->num_rows === 0) {
+    $conn->query("ALTER TABLE users ADD COLUMN tgl_gabung DATE NULL DEFAULT NULL");
+}
+
 // Seed default users jika masih kosong
 $checkUsers = $conn->query("SELECT COUNT(*) as count FROM users");
 $row = $checkUsers ? $checkUsers->fetch_assoc() : ['count' => 0];
@@ -630,25 +636,6 @@ try {
     // Abaikan jika kolom sudah ada
 }
 
-// ── Tabel Lokasi Karyawan (tracking GPS dari app native) ──
-$conn->query("CREATE TABLE IF NOT EXISTS employee_location_log (
-    id INT AUTO_INCREMENT PRIMARY KEY,
-    user_login VARCHAR(100) NOT NULL,
-    lat DECIMAL(10,7) NOT NULL,
-    lng DECIMAL(10,7) NOT NULL,
-    akurasi_meter FLOAT NULL,
-    waktu DATETIME NOT NULL,
-    cabang VARCHAR(100) NULL
-)");
-
-// ── Tabel setting global app (termasuk PIN uninstall) ──
-$conn->query("CREATE TABLE IF NOT EXISTS hoki_app_settings (
-    setting_key   VARCHAR(100) PRIMARY KEY,
-    setting_value TEXT         DEFAULT NULL,
-    updated_by    VARCHAR(100) DEFAULT NULL,
-    updated_at    DATETIME     DEFAULT NULL
-)");
-
 // ── Validasi kupon (dipakai oleh action cek_kupon & save_transaksi) ──
 // $items: array of ['sku'=>string, 'qty'=>int]
 function validasi_kupon_internal(mysqli $conn, string $kode, string $cabang, array $items, int $subtotal): array {
@@ -996,7 +983,12 @@ switch ($action) {
         $fn   = $conn->real_escape_string($input['fullName'] ?? '');
         $cb   = $conn->real_escape_string($input['cabang'] ?? '');
         $docs = $conn->real_escape_string(json_encode($input['docs'] ?? []));
-        $sql  = "INSERT INTO users (username, password, role, fullName, cabang, docs_json) VALUES ('$u','$p','$r','$fn','$cb','$docs') ON DUPLICATE KEY UPDATE password='$p', role='$r', fullName='$fn', cabang='$cb', docs_json='$docs'";
+        // tgl_gabung: format YYYY-MM-DD valid; kalau kosong/tidak valid pakai hari ini (akun baru)
+        $tgRaw = trim($input['tgl_gabung'] ?? '');
+        $tgOk  = preg_match('/^\d{4}-\d{2}-\d{2}$/', $tgRaw) && checkdate((int)substr($tgRaw,5,2), (int)substr($tgRaw,8,2), (int)substr($tgRaw,0,4));
+        $tgSql = $tgOk ? "'$tgRaw'" : "CURDATE()";
+        $tgUpd = $tgOk ? ", tgl_gabung='$tgRaw'" : "";
+        $sql  = "INSERT INTO users (username, password, role, fullName, cabang, docs_json, tgl_gabung) VALUES ('$u','$p','$r','$fn','$cb','$docs',$tgSql) ON DUPLICATE KEY UPDATE password='$p', role='$r', fullName='$fn', cabang='$cb', docs_json='$docs'$tgUpd";
         echo $conn->query($sql)
             ? json_encode(["status"=>"success"])
             : json_encode(["status"=>"error","message"=>$conn->error]);
@@ -1052,7 +1044,21 @@ switch ($action) {
         }
         $docs = $conn->real_escape_string(json_encode($oldDocs));
 
-        $sql = "UPDATE users SET username='$u', password='$p', role='$r', fullName='$fn', cabang='$cb', docs_json='$docs' WHERE id=$id";
+        // tgl_gabung: dikirim = ubah (kosong = NULL); tidak dikirim = biarkan
+        $tgSet = '';
+        if (array_key_exists('tgl_gabung', $input)) {
+            $tgRaw = trim((string)$input['tgl_gabung']);
+            if ($tgRaw === '') {
+                $tgSet = ", tgl_gabung=NULL";
+            } elseif (preg_match('/^\d{4}-\d{2}-\d{2}$/', $tgRaw) && checkdate((int)substr($tgRaw,5,2), (int)substr($tgRaw,8,2), (int)substr($tgRaw,0,4))) {
+                $tgSet = ", tgl_gabung='$tgRaw'";
+            } else {
+                echo json_encode(["status"=>"error","message"=>"Format tanggal gabung tidak valid"]);
+                break;
+            }
+        }
+
+        $sql = "UPDATE users SET username='$u', password='$p', role='$r', fullName='$fn', cabang='$cb', docs_json='$docs'$tgSet WHERE id=$id";
 
         // Username diketik ulang bebas di form ini (beda dari save_user yang UPSERT by username),
         // jadi bentrok ke UNIQUE KEY username user lain realistis terjadi - tangkap manual di sini
@@ -3041,129 +3047,6 @@ switch ($action) {
         } else {
             echo json_encode(["status"=>"error","message"=>$conn->error]);
         }
-        break;
-
-    // ── LOKASI KARYAWAN (tracking GPS dari app native) ─────────
-    case 'save_location_ping':
-        $uPing  = $conn->real_escape_string($input['user'] ?? '');
-        $tknPing = $conn->real_escape_string($input['token'] ?? '');
-        if (empty($uPing) || empty($tknPing)) {
-            echo json_encode(["status"=>"error","message"=>"Sesi tidak valid."]);
-            break;
-        }
-        $chkPing = $conn->query("SELECT username, cabang FROM users WHERE LOWER(username)=LOWER('$uPing') AND session_token='$tknPing'");
-        $actorPing = ($chkPing && $chkPing->num_rows > 0) ? $chkPing->fetch_assoc() : null;
-        if (!$actorPing) {
-            http_response_code(403);
-            echo json_encode(["status"=>"error","message"=>"Sesi tidak valid atau sudah berakhir."]);
-            break;
-        }
-
-        $latPing = $input['lat'] ?? null;
-        $lngPing = $input['lng'] ?? null;
-        if (!is_numeric($latPing) || !is_numeric($lngPing)
-            || (float)$latPing < -90 || (float)$latPing > 90
-            || (float)$lngPing < -180 || (float)$lngPing > 180) {
-            echo json_encode(["status"=>"error","message"=>"Koordinat tidak valid."]);
-            break;
-        }
-
-        $stmtPing = $conn->prepare("INSERT INTO employee_location_log (user_login, lat, lng, akurasi_meter, waktu, cabang) VALUES (?, ?, ?, ?, NOW(), ?)");
-        $akurasiPing = isset($input['akurasi']) && is_numeric($input['akurasi']) ? (float)$input['akurasi'] : null;
-        $cabangPing  = $actorPing['cabang'] ?? null;
-        $userLogin   = $actorPing['username'];
-        $latFloat    = (float)$latPing;
-        $lngFloat    = (float)$lngPing;
-        $stmtPing->bind_param('sddds', $userLogin, $latFloat, $lngFloat, $akurasiPing, $cabangPing);
-        if ($stmtPing->execute()) {
-            echo json_encode(["status"=>"success"]);
-        } else {
-            echo json_encode(["status"=>"error","message"=>$stmtPing->error]);
-        }
-        break;
-
-    case 'get_location_log':
-        $uLoc  = $conn->real_escape_string($_GET['user']  ?? ($input['user']  ?? ''));
-        $tknLoc = $conn->real_escape_string($_GET['token'] ?? ($input['token'] ?? ''));
-        if (empty($uLoc) || empty($tknLoc)) {
-            echo json_encode(["status"=>"error","message"=>"Sesi tidak valid."]);
-            break;
-        }
-        $chkLoc = $conn->query("SELECT role FROM users WHERE LOWER(username)=LOWER('$uLoc') AND session_token='$tknLoc'");
-        $actorLoc = ($chkLoc && $chkLoc->num_rows > 0) ? $chkLoc->fetch_assoc() : null;
-        if (!$actorLoc || $actorLoc['role'] !== 'VIP') {
-            http_response_code(403);
-            echo json_encode(["status"=>"error","message"=>"Akses ditolak! Hanya VIP yang dapat melihat lokasi karyawan."]);
-            break;
-        }
-
-        $tglLoc = isset($_GET['tanggal']) ? $conn->real_escape_string($_GET['tanggal']) : '';
-        if ($tglLoc !== '') {
-            // Histori lengkap per tanggal tertentu
-            $stmtLoc = $conn->prepare("SELECT user_login, lat, lng, akurasi_meter, DATE_FORMAT(waktu,'%Y-%m-%d %H:%i:%s') as waktu, cabang FROM employee_location_log WHERE DATE(waktu) = ? ORDER BY waktu DESC");
-            $stmtLoc->bind_param('s', $tglLoc);
-            $stmtLoc->execute();
-            $resLoc = $stmtLoc->get_result();
-        } else {
-            // Titik terakhir per karyawan (default)
-            $resLoc = $conn->query("SELECT e.user_login, e.lat, e.lng, e.akurasi_meter, DATE_FORMAT(e.waktu,'%Y-%m-%d %H:%i:%s') as waktu, e.cabang
-                FROM employee_location_log e
-                INNER JOIN (SELECT user_login, MAX(id) as max_id FROM employee_location_log GROUP BY user_login) latest
-                ON e.user_login = latest.user_login AND e.id = latest.max_id
-                ORDER BY e.waktu DESC");
-        }
-        echo json_encode(["status"=>"success","data"=> $resLoc ? $resLoc->fetch_all(MYSQLI_ASSOC) : []]);
-        break;
-
-    // ── Verifikasi PIN Uninstall (PIN global, tidak butuh login) ──
-    case 'verify_uninstall_pin':
-        $pin = trim($input['pin'] ?? '');
-        if (empty($pin)) {
-            echo json_encode(["status"=>"error","message"=>"PIN tidak boleh kosong."]);
-            break;
-        }
-        // Ambil PIN global dari tabel settings
-        $resPinGlobal = $conn->query("SELECT setting_value FROM hoki_app_settings WHERE setting_key='uninstall_pin_hash'");
-        $rowPinGlobal = $resPinGlobal ? $resPinGlobal->fetch_assoc() : null;
-        if (!$rowPinGlobal || empty($rowPinGlobal['setting_value'])) {
-            echo json_encode(["status"=>"error","message"=>"PIN uninstall belum di-set. Hubungi VIP untuk mengaturnya."]);
-            break;
-        }
-        $pinHashInput = hash('sha256', $pin);
-        if ($pinHashInput !== $rowPinGlobal['setting_value']) {
-            echo json_encode(["status"=>"error","message"=>"PIN salah."]);
-            break;
-        }
-        // PIN benar
-        echo json_encode(["status"=>"success","message"=>"PIN valid. Proteksi uninstall dilepas."]);
-        break;
-
-    // ── Set / Ubah PIN Uninstall (hanya VIP) ──
-    case 'set_uninstall_pin':
-        $uSet  = $conn->real_escape_string($input['user']  ?? '');
-        $tSet  = $conn->real_escape_string($input['token'] ?? '');
-        if (empty($uSet) || empty($tSet)) {
-            echo json_encode(["status"=>"error","message"=>"Sesi tidak valid."]);
-            break;
-        }
-        $chkSet = $conn->query("SELECT role FROM users WHERE LOWER(username)=LOWER('$uSet') AND session_token='$tSet'");
-        $actorSet = ($chkSet && $chkSet->num_rows > 0) ? $chkSet->fetch_assoc() : null;
-        if (!$actorSet || $actorSet['role'] !== 'VIP') {
-            http_response_code(403);
-            echo json_encode(["status"=>"error","message"=>"Akses ditolak. Hanya VIP yang dapat mengubah PIN uninstall."]);
-            break;
-        }
-        $newPin = trim($input['new_pin'] ?? '');
-        if (strlen($newPin) < 4) {
-            echo json_encode(["status"=>"error","message"=>"PIN minimal 4 karakter."]);
-            break;
-        }
-        $newPinHash = hash('sha256', $newPin);
-        $uSetSafe = $conn->real_escape_string($uSet);
-        $conn->query("INSERT INTO hoki_app_settings (setting_key, setting_value, updated_by, updated_at)
-                      VALUES ('uninstall_pin_hash', '$newPinHash', '$uSetSafe', NOW())
-                      ON DUPLICATE KEY UPDATE setting_value='$newPinHash', updated_by='$uSetSafe', updated_at=NOW()");
-        echo json_encode(["status"=>"success","message"=>"PIN uninstall berhasil diperbarui."]);
         break;
 
     // ─────────────────────────────────────────────────

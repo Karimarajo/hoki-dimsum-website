@@ -305,6 +305,7 @@
                                 <th>Pass</th>
                                 <th>Role</th>
                                 <th>Cabang</th>
+                                <th>Gabung</th>
                                 <th>File</th>
                                 <th>Aksi</th>
                             </tr>
@@ -358,6 +359,11 @@
                         <label for="uPass">Password Login</label>
                         <input type="text" id="uPass" placeholder="pass123">
                     </div>
+                </div>
+
+                <div class="form-group">
+                    <label for="tglGabung">Tanggal Gabung</label>
+                    <input type="date" id="tglGabung">
                 </div>
 
                 <div class="form-group">
@@ -427,6 +433,11 @@
                 <label for="editPassword">Password Login</label>
                 <input type="text" id="editPassword" placeholder="pass123">
             </div>
+        </div>
+
+        <div class="form-group">
+            <label for="editTglGabung">Tanggal Gabung <span id="editLamaGabung" style="font-weight:600;color:var(--text-muted);"></span></label>
+            <input type="date" id="editTglGabung" oninput="document.getElementById('editLamaGabung').textContent = this.value ? '· ' + hitungLamaGabung(this.value) : ''">
         </div>
 
         <div class="form-group">
@@ -518,7 +529,7 @@ function buildSidebar() {
     const PAGES_FRONTLINE = ['dashboard.html','history.html','stok.html','restock.html','laporan_staff.html','performa.html','edukasi.html'];
     const PAGES_MGMT      = ['rekap.html','produk.html'];
     const PAGES_EXEC      = ['laporan.html','statistik.html','promo.html','bahan_baku.html','hpp_produk.html','belanja.html','warehouse.html','salary_staff.html','customer_hoki.html','pelamar_kerja.html'];
-    const PAGES_VIP       = ['user.html','login_history.html','manajemen_penilaian.html','lokasi_karyawan.html'];
+    const PAGES_VIP       = ['user.html','login_history.html','manajemen_penilaian.html'];
     const PAGES_INVESTOR  = ['investor_omset.html','investor_profit.html'];
     const inGroup = pages => pages.includes(cur);
     const getOpen = (id, pages) => {
@@ -585,14 +596,8 @@ function buildSidebar() {
         let vip = navItem('⚙️','Manajemen User','user.html')
             + navItem('🔑','History Login','login_history.html')
             + navItem('📝','Manajemen Penilaian','manajemen_penilaian.html')
-            + navItem('📍','Lokasi Karyawan','lokasi_karyawan.html')
-            + navItem('🔓','Izin Uninstall','unlock_uninstall.html')
             + navItemExternal('🍱','Menu Order','https://order.pos-hokidimsum.com/admin/dashboard.php');
         h += navGroup('vip', 'VIP Access', vip, PAGES_VIP);
-    } else {
-        // Semua role lain: tampilkan menu Izin Uninstall di bagian terpisah
-        h += `<div style="padding:8px 12px 4px;"><a href="unlock_uninstall.html" style="display:flex;align-items:center;gap:8px;padding:9px 12px;border-radius:var(--r-md);font-size:13px;font-weight:600;color:var(--text-muted);text-decoration:none;background:${window.location.pathname.includes('unlock_uninstall')?'var(--surface-active)':'transparent'}">
-            <span>🔓</span><span>Izin Uninstall</span></a></div>`;
     }
     document.getElementById('sidebarNav').innerHTML = h;
     const name = currentUser.user || '?';
@@ -651,11 +656,7 @@ function buildMoreMenu() {
         items.push({icon:'⚙️',label:'Users',link:'user.html'});
         items.push({icon:'🔑',label:'Login Log',link:'login_history.html'});
         items.push({icon:'📝',label:'Manajemen Penilaian',link:'manajemen_penilaian.html'});
-        items.push({icon:'📍',label:'Lokasi Karyawan',link:'lokasi_karyawan.html'});
-        items.push({icon:'🔓',label:'Izin Uninstall',link:'unlock_uninstall.html'});
         items.push({icon:'🍱',label:'Menu Order',link:'#',action:"window.open('https://order.pos-hokidimsum.com/admin/dashboard.php','_blank')"});
-    } else {
-        items.push({icon:'🔓',label:'Izin Uninstall',link:'unlock_uninstall.html'});
     }
     if (['kurniarp','hanazaf'].includes((currentUser.user || '').toLowerCase())) {
         items.push({icon:'🏢',label:'PT Marajo Barokah',link:'#',action:'bukaMarajo()'});
@@ -839,7 +840,8 @@ async function tambahUser() {
     const kk  = await readFile(document.getElementById('fileKK').files[0]);
     const spk = await readFile(document.getElementById('fileSPK').files[0]);
 
-    const dataUser = { fullName, username: u, pass: p, role: r, cabang: aks, docs: { ktp, kk, spk } };
+    const tglGabung = document.getElementById('tglGabung').value;
+    const dataUser = { fullName, username: u, pass: p, role: r, cabang: aks, tgl_gabung: tglGabung, docs: { ktp, kk, spk } };
 
     try {
         const res   = await fetch(`${API_BASE}?action=save_user`, {
@@ -859,6 +861,30 @@ async function tambahUser() {
     }
 }
 
+// Tanggal gabung: format tampil + lama bekerja dihitung dari tanggal gabung sampai hari ini
+function formatTglGabung(s) {
+    const p = String(s).split('-');
+    if (p.length !== 3) return s;
+    const bln = ['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];
+    return parseInt(p[2], 10) + ' ' + bln[parseInt(p[1], 10) - 1] + ' ' + p[0];
+}
+function hitungLamaGabung(s) {
+    const p = String(s).split('-').map(Number);
+    if (p.length !== 3 || !p[0]) return '';
+    const now = new Date();
+    let y = now.getFullYear() - p[0];
+    let m = (now.getMonth() + 1) - p[1];
+    let d = now.getDate() - p[2];
+    if (d < 0) { m--; d += new Date(now.getFullYear(), now.getMonth(), 0).getDate(); }
+    if (m < 0) { y--; m += 12; }
+    if (y < 0) return 'belum mulai';
+    const out = [];
+    if (y > 0) out.push(y + ' thn');
+    if (m > 0) out.push(m + ' bln');
+    if (y === 0 && m === 0) out.push(d + ' hari');
+    return out.join(' ');
+}
+
 async function renderUser() {
     const res   = await fetch(`${API_BASE}?action=get_users`);
     const users = await res.json();
@@ -875,6 +901,7 @@ async function renderUser() {
                 <td><code>${u.password}</code></td>
                 <td>${u.role}</td>
                 <td style="font-size:11px;color:var(--text-muted);">${cabangList}</td>
+                <td style="font-size:11px;white-space:nowrap;">${u.tgl_gabung ? `${formatTglGabung(u.tgl_gabung)}<br><span style="color:var(--text-muted);">${hitungLamaGabung(u.tgl_gabung)}</span>` : '<span style="color:var(--text-muted);">— belum diisi</span>'}</td>
                 <td><button class="btn-detail-icon" onclick="lihatDokumen(${i})" title="Detail Data">👁️</button></td>
                 <td class="td-action-row" style="display:flex;">
                     <button class="btn-edit-icon" onclick="bukaCabangModal(${i})" title="Edit Data">✏️</button>
@@ -900,6 +927,8 @@ async function bukaCabangModal(idx) {
 
     // Field dasar (Task 4) - prefill dari data user yang dipilih.
     document.getElementById('editFullName').value = u.fullName || '';
+    document.getElementById('editTglGabung').value = u.tgl_gabung || '';
+    document.getElementById('editLamaGabung').textContent = u.tgl_gabung ? '· ' + hitungLamaGabung(u.tgl_gabung) : '';
     document.getElementById('editUsername').value = u.username || '';
     document.getElementById('editPassword').value = u.password || '';
     document.getElementById('editRole').value = u.role || '';
@@ -995,6 +1024,7 @@ async function simpanEditUser() {
             headers: { 'Content-Type': 'application/json' },
             body:    JSON.stringify({
                 id: editUserId, fullName, username, password, role,
+                tgl_gabung: document.getElementById('editTglGabung').value,
                 cabang: editUserOriginalCabang, // akses cabang tetap diurus simpanEditCabang() di bawah, bukan di sini
                 docs: { ktp, kk, spk } // slot kosong (tidak upload ulang) di-merge server, tidak menimpa dokumen lama
             })
@@ -1125,6 +1155,7 @@ window.onload = () => {
     updateClock();
     renderCabang();
     renderRole();
+    document.getElementById('tglGabung').value = new Date().toLocaleDateString('en-CA');
     renderUser();
     loadSettingWaStok();
 };
