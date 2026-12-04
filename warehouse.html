@@ -346,7 +346,7 @@
         <!-- TAB: CABANG (dikelompokkan per sub-gudang) -->
         <div class="wh-panel" id="panel-cabang">
             <div class="wh-card">
-                <div class="wh-card-title">🏪 Cabang <span style="font-weight:600;font-size:11px;color:var(--text-muted);">· dikelompokkan per sub-gudang</span></div>
+                <div class="wh-card-title">🏪 Cabang <span style="font-weight:600;font-size:11px;color:var(--text-muted);">· bahan baku (otomatis)</span></div>
                 <div id="cabangStrukturContainer" style="font-size:13px;color:var(--text-muted);">⏳ Memuat struktur cabang...</div>
                 <p style="font-size:11px;color:var(--text-muted);margin-top:12px;">Atur sub-gudang dan afiliasi cabang di Manajemen User → Cabang &amp; Role.</p>
             </div>
@@ -695,17 +695,57 @@ function renderSubGudangPicker() {
     }
 }
 
-function renderCabangStruktur() {
+let cabangAktifWh = null;
+
+function pilihCabangWh(id) {
+    cabangAktifWh = id;
+    renderCabangStruktur();
+}
+
+async function renderCabangStruktur() {
     const box = document.getElementById('cabangStrukturContainer');
     const subs = strukturCabang.filter(c => c.tipe === 'sub_gudang');
-    const anak = id => strukturCabang.filter(c => c.tipe !== 'sub_gudang' && String(c.induk_id) === String(id));
-    const yatim = strukturCabang.filter(c => c.tipe !== 'sub_gudang' && !c.induk_id);
-    const blok = (judul, list) => `<div style="margin-bottom:14px;">
-        <div style="font-weight:700;color:var(--text);margin-bottom:6px;">${judul} <span style="font-weight:600;font-size:11px;color:var(--text-muted);">(${list.length} cabang)</span></div>
-        <div>${list.length ? list.map(c => `<span style="display:inline-block;margin:0 8px 6px 0;padding:6px 12px;border:1.5px solid var(--border);border-radius:var(--r-md);background:var(--surface);color:var(--text);font-size:12px;font-weight:600;">🏪 ${esc(c.nama_cabang)}</span>`).join('') : '<span style="font-size:12px;">Belum ada cabang.</span>'}</div></div>`;
-    let html = subs.map(s => blok('🏭 ' + esc(s.nama_cabang), anak(s.id))).join('');
-    if (yatim.length) html += blok('🏠 Langsung di bawah Gudang Utama / belum diatur', yatim);
-    box.innerHTML = html || 'Belum ada data cabang.';
+    const cabangs = strukturCabang.filter(c => c.tipe !== 'sub_gudang');
+    if (!cabangs.length) { box.innerHTML = 'Belum ada data cabang.'; return; }
+    if (!cabangAktifWh || !cabangs.some(c => String(c.id) === String(cabangAktifWh))) cabangAktifWh = cabangs[0].id;
+
+    const pill = c => {
+        const aktif = String(c.id) === String(cabangAktifWh);
+        return `<button onclick="pilihCabangWh(${c.id})" style="margin:0 8px 6px 0;padding:6px 14px;border-radius:20px;font-size:12px;font-weight:700;cursor:pointer;border:1.5px solid ${aktif ? 'var(--red)' : 'var(--border)'};background:${aktif ? 'var(--red)' : 'var(--surface)'};color:${aktif ? '#fff' : 'var(--text)'};">${esc(c.nama_cabang)}</button>`;
+    };
+    const grup = (judul, list) => `<div style="margin-bottom:8px;"><div style="font-size:11px;font-weight:700;color:var(--text-muted);margin-bottom:4px;">${judul}</div>${list.map(pill).join('')}</div>`;
+    let pickerHtml = subs.map(s => grup('🏭 ' + esc(s.nama_cabang), cabangs.filter(c => String(c.induk_id) === String(s.id)))).join('');
+    const yatim = cabangs.filter(c => !c.induk_id || !subs.some(s => String(s.id) === String(c.induk_id)));
+    if (yatim.length) pickerHtml += grup('🏠 Belum diatur / langsung Gudang Utama', yatim);
+
+    box.innerHTML = pickerHtml + '<div id="stokCabangInfo" style="font-size:11px;color:var(--text-muted);margin:6px 0 12px;"></div><div class="wh-grid" id="stokCabangGrid"><div style="grid-column:1/-1;text-align:center;padding:20px;color:var(--text-muted);">⏳ Memuat stok cabang...</div></div>';
+
+    const aktif = cabangs.find(c => String(c.id) === String(cabangAktifWh));
+    const idSaatIni = cabangAktifWh;
+    try {
+        const res = await fetch(`${API_BASE}?action=get_stok_cabang&cabang=${encodeURIComponent(aktif.nama_cabang)}`);
+        const data = await res.json();
+        if (idSaatIni !== cabangAktifWh) return; // user sudah pindah cabang lagi
+        const info = document.getElementById('stokCabangInfo');
+        const grid = document.getElementById('stokCabangGrid');
+        info.textContent = data.tgl_laporan
+            ? `Stok = sisa laporan penjualan ${data.tgl_laporan} + stok yang diambil sesudahnya. Dimsum tidak ditampilkan (kembali ke sub-gudang tiap tutup).`
+            : 'Belum ada laporan penjualan untuk cabang ini, jadi yang tampil hanya stok yang sudah diambil. Dimsum tidak ditampilkan.';
+        if (!data.items || !data.items.length) {
+            grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:20px;color:var(--text-muted);">Belum ada item audit stok harian (atur di menu Bahan Baku).</div>';
+            return;
+        }
+        grid.innerHTML = data.items.map(p => {
+            const stok = parseFloat(p.stok) || 0;
+            const unit = p.satuan ? ' ' + p.satuan : '';
+            return `<div class="wh-item-card" style="cursor:default;">
+                <h4 class="wh-item-card-name">${esc(p.nama)}</h4>
+                <p class="wh-item-card-stock ${sisaClass(stok)}">Stok: <span>${stok.toLocaleString('id-ID')}${unit}</span></p>
+            </div>`;
+        }).join('');
+    } catch (e) {
+        document.getElementById('stokCabangGrid').innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:20px;color:var(--red);">⚠️ Gagal memuat stok cabang.</div>';
+    }
 }
 
 let selectedSKU = null;

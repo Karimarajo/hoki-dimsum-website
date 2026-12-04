@@ -315,6 +315,13 @@ if ($checkColStokHarian && $checkColStokHarian->num_rows === 0) {
     // tidak mendadak kosong begitu daftar audit pindah ke sini.
     $conn->query("UPDATE bahan_baku SET is_stok_harian = 1 WHERE nama IN ('Dimsum Shaomai', 'Alu Tray AX-350')");
 }
+// Penanda "Dimsum": barang ini dikembalikan ke sub-gudang tiap habis tutup, jadi tidak ditampilkan
+// sebagai stok cabang di Warehouse > Cabang. Backfill sekali: nama mengandung "dimsum".
+$checkColDimsum = $conn->query("SHOW COLUMNS FROM bahan_baku LIKE 'is_dimsum'");
+if ($checkColDimsum && $checkColDimsum->num_rows === 0) {
+    $conn->query("ALTER TABLE bahan_baku ADD COLUMN is_dimsum TINYINT(1) DEFAULT 0");
+    $conn->query("UPDATE bahan_baku SET is_dimsum = 1 WHERE LOWER(nama) LIKE '%dimsum%'");
+}
 $conn->query("CREATE TABLE IF NOT EXISTS hpp_produk (
     id INT AUTO_INCREMENT PRIMARY KEY,
     nama_produk VARCHAR(150) DEFAULT '',
@@ -1966,6 +1973,9 @@ switch ($action) {
         $sat  = $conn->real_escape_string($input['satuan'] ?? '');
         $hs   = $byk > 0 ? $hrg / $byk : 0;
         $stokHarian = !empty($input['is_stok_harian']) ? 1 : 0;
+        // is_dimsum hanya diubah kalau dikirim (toggle audit dari tabel tidak menimpanya)
+        $dimsumKirim = array_key_exists('is_dimsum', $input);
+        $dimsum      = !empty($input['is_dimsum']) ? 1 : 0;
 
         // Cegah nama bahan baku duplikat (case-insensitive) - dulu nama jadi identity key
         // string di warehouse_ledger.sku, dua bahan dgn nama sama (beda casing) bikin histori
@@ -1980,9 +1990,9 @@ switch ($action) {
         }
 
         if ($id > 0) {
-            $sql = "UPDATE bahan_baku SET nama='$nama', harga=$hrg, banyak=$byk, satuan='$sat', harga_satuan=$hs, is_stok_harian=$stokHarian WHERE id=$id";
+            $sql = "UPDATE bahan_baku SET nama='$nama', harga=$hrg, banyak=$byk, satuan='$sat', harga_satuan=$hs, is_stok_harian=$stokHarian" . ($dimsumKirim ? ", is_dimsum=$dimsum" : '') . " WHERE id=$id";
         } else {
-            $sql = "INSERT INTO bahan_baku (nama, harga, banyak, satuan, harga_satuan, is_stok_harian) VALUES ('$nama',$hrg,$byk,'$sat',$hs,$stokHarian)";
+            $sql = "INSERT INTO bahan_baku (nama, harga, banyak, satuan, harga_satuan, is_stok_harian, is_dimsum) VALUES ('$nama',$hrg,$byk,'$sat',$hs,$stokHarian,$dimsum)";
         }
 
         if ($conn->query($sql)) {
@@ -3147,6 +3157,49 @@ switch ($action) {
         
         
     // ── AUDIT ITEM ──────────────────────────────
+    // Stok per CABANG utk Warehouse > Cabang. Item = sama dgn sub-gudang (bahan baku yg dicentang
+    // Audit Stok Harian) KECUALI dimsum (dikembalikan ke sub-gudang tiap tutup).
+    // Stok = sisa di laporan penjualan terakhir cabang itu + stok yg diambil (stok_history) SESUDAH
+    // tanggal laporan itu. Ambil di hari yg sama dgn laporan sudah tercakup di kolom Awal laporan.
+    case 'get_stok_cabang':
+        $cb = $conn->real_escape_string($_GET['cabang'] ?? '');
+        if ($cb === '') { echo json_encode(["tgl_laporan"=>null,"items"=>[]]); break; }
+
+        $items = [];
+        $rb = $conn->query("SELECT id, nama, satuan FROM bahan_baku WHERE is_stok_harian = 1 AND is_dimsum = 0 ORDER BY nama ASC");
+        while ($rb && $r = $rb->fetch_assoc()) {
+            $items[(int)$r['id']] = ['bahan_id'=>(int)$r['id'], 'nama'=>$r['nama'], 'satuan'=>$r['satuan'], 'stok'=>0.0];
+        }
+
+        // Peta nama barang Stok Harian (lowercase) -> bahan_id
+        $mapMaster = [];
+        $rm = $conn->query("SELECT nama_item, bahan_id FROM stok_master WHERE bahan_id IS NOT NULL");
+        while ($rm && $r = $rm->fetch_assoc()) { $mapMaster[strtolower(trim($r['nama_item']))] = (int)$r['bahan_id']; }
+
+        // Dasar: laporan penjualan terakhir cabang
+        $tglLap = null;
+        $rl = $conn->query("SELECT DATE(waktu) AS tgl, audit_json FROM laporan_settlement WHERE cabang='$cb' ORDER BY waktu DESC LIMIT 1");
+        $lap = $rl ? $rl->fetch_assoc() : null;
+        if ($lap) {
+            $tglLap = $lap['tgl'];
+            foreach ((json_decode($lap['audit_json'] ?? '[]', true) ?: []) as $it) {
+                $bid = (int)($it['bahanId'] ?? 0);
+                if ($bid > 0 && isset($items[$bid])) { $items[$bid]['stok'] += (float)($it['sisa'] ?? 0); }
+            }
+        }
+
+        // Tambah pengambilan dari sub-gudang sesudah tanggal laporan (atau semuanya kalau belum ada laporan)
+        $cond = $tglLap ? "AND waktu >= DATE_ADD('$tglLap', INTERVAL 1 DAY)" : "";
+        $rs = $conn->query("SELECT items_json FROM stok_history WHERE cabang='$cb' $cond");
+        while ($rs && $r = $rs->fetch_assoc()) {
+            foreach ((json_decode($r['items_json'] ?? '[]', true) ?: []) as $it) {
+                $bid = $mapMaster[strtolower(trim($it['item'] ?? ''))] ?? 0;
+                if ($bid > 0 && isset($items[$bid])) { $items[$bid]['stok'] += (float)($it['qty'] ?? 0); }
+            }
+        }
+        echo json_encode(["tgl_laporan"=>$tglLap, "items"=>array_values($items)]);
+        break;
+
     case 'get_audit_items_master':
         // Dipakai grid "Bahan Baku (Otomatis)" di warehouse.html. HANYA bahan baku yang
         // dicentang "Audit Stok Harian" (bahan_baku.is_stok_harian=1). Item yang centangnya
