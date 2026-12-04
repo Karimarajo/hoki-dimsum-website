@@ -313,15 +313,16 @@
     <div class="page-body">
 
         <div class="wh-tabs">
-            <button class="wh-tab-btn active" data-tab="logistik" onclick="switchTab('logistik')">📦 Stok Gudang</button>
-            <button class="wh-tab-btn" data-tab="bahan" onclick="switchTab('bahan')">🧂 Bahan Baku</button>
+            <button class="wh-tab-btn active" data-tab="logistik" onclick="switchTab('logistik')">🏠 Gudang Utama</button>
+            <button class="wh-tab-btn" data-tab="bahan" onclick="switchTab('bahan')">🏭 Sub-Gudang</button>
+            <button class="wh-tab-btn" data-tab="cabang" onclick="switchTab('cabang')">🏪 Cabang</button>
         </div>
 
         <!-- TAB: STOK GUDANG / LOGISTIK -->
         <div class="wh-panel active" id="panel-logistik">
             <div class="wh-card">
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-                    <div class="wh-card-title" style="margin-bottom:0;">📦 Stok Gudang / Logistik</div>
+                    <div class="wh-card-title" style="margin-bottom:0;">🏠 Gudang Utama <span style="font-weight:600;font-size:11px;color:var(--text-muted);">· stok logistik di gudang pusat</span></div>
                     <button class="btn-simpan" style="padding:6px 12px; font-size:11px; height:auto; margin:0;" onclick="bukaDaftarBarangModal()">📦 Daftarkan Barang Gudang</button>
                 </div>
                 <div class="wh-grid" id="whLogistikGridContainer">
@@ -333,10 +334,21 @@
         <!-- TAB: BAHAN BAKU (GRID OTOMATIS) -->
         <div class="wh-panel" id="panel-bahan">
             <div class="wh-card">
-                <div class="wh-card-title">🧂 Bahan Baku (otomatis)</div>
+                <div class="wh-card-title">🏭 Sub-Gudang <span style="font-weight:600;font-size:11px;color:var(--text-muted);">· bahan baku (otomatis)</span></div>
+                <div id="subGudangPicker" style="margin-bottom:12px;"></div>
+                <div id="subGudangNote" style="display:none; font-size:12px; color:var(--text-muted); background:var(--surface-2,#f7f7f7); border-radius:var(--r-md); padding:12px; margin-bottom:12px;"></div>
                 <div class="wh-grid" id="whGridContainer">
                     <div style="grid-column: 1/-1; text-align: center; padding: 20px; color: var(--text-muted);">⏳ Memuat bahan baku...</div>
                 </div>
+            </div>
+        </div>
+
+        <!-- TAB: CABANG (dikelompokkan per sub-gudang) -->
+        <div class="wh-panel" id="panel-cabang">
+            <div class="wh-card">
+                <div class="wh-card-title">🏪 Cabang <span style="font-weight:600;font-size:11px;color:var(--text-muted);">· dikelompokkan per sub-gudang</span></div>
+                <div id="cabangStrukturContainer" style="font-size:13px;color:var(--text-muted);">⏳ Memuat struktur cabang...</div>
+                <p style="font-size:11px;color:var(--text-muted);margin-top:12px;">Atur sub-gudang dan afiliasi cabang di Manajemen User → Cabang &amp; Role.</p>
             </div>
         </div>
 
@@ -622,6 +634,78 @@ function switchTab(tab) {
     document.querySelectorAll('.wh-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
     document.querySelectorAll('.wh-panel').forEach(p => p.classList.remove('active'));
     document.getElementById('panel-' + tab).classList.add('active');
+}
+
+/* ── STRUKTUR LOKASI (Gudang Utama → Sub-Gudang → Cabang) ── */
+// Data Bahan Baku (warehouse_ledger) selama ini milik sub-gudang Pekapuran. Sub-gudang lain
+// baru dapat pencatatan sendiri setelah fitur transfer antar lokasi dibuat.
+const SUB_GUDANG_LEGACY = 'pekapuran';
+let strukturCabang = [];
+let subGudangAktif = null;
+
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+async function loadStruktur() {
+    try {
+        const res = await fetch(`${API_BASE}?action=get_cabang`);
+        const data = await res.json();
+        strukturCabang = Array.isArray(data) ? data : [];
+    } catch (e) { strukturCabang = []; }
+    const subs = strukturCabang.filter(c => c.tipe === 'sub_gudang');
+    if (!subGudangAktif || !subs.some(s => String(s.id) === String(subGudangAktif))) {
+        const legacy = subs.find(s => (s.nama_cabang || '').toLowerCase() === SUB_GUDANG_LEGACY);
+        subGudangAktif = legacy ? legacy.id : (subs[0] ? subs[0].id : null);
+    }
+    renderSubGudangPicker();
+    renderCabangStruktur();
+}
+
+function pilihSubGudang(id) {
+    subGudangAktif = id;
+    renderSubGudangPicker();
+}
+
+function renderSubGudangPicker() {
+    const subs = strukturCabang.filter(c => c.tipe === 'sub_gudang');
+    const picker = document.getElementById('subGudangPicker');
+    const note = document.getElementById('subGudangNote');
+    const grid = document.getElementById('whGridContainer');
+    if (subs.length === 0) {
+        picker.innerHTML = '';
+        note.style.display = 'block';
+        note.textContent = 'Belum ada sub-gudang. Tentukan di Manajemen User → Cabang & Role (kolom Tipe).';
+        grid.style.display = 'none';
+        return;
+    }
+    picker.innerHTML = subs.map(s => {
+        const aktif = String(s.id) === String(subGudangAktif);
+        return `<button onclick="pilihSubGudang(${s.id})" style="margin-right:8px;margin-bottom:6px;padding:6px 14px;border-radius:20px;font-size:12px;font-weight:700;cursor:pointer;border:1.5px solid ${aktif ? 'var(--red)' : 'var(--border)'};background:${aktif ? 'var(--red)' : 'var(--surface)'};color:${aktif ? '#fff' : 'var(--text)'};">${esc(s.nama_cabang)}</button>`;
+    }).join('');
+    const aktifRow = subs.find(s => String(s.id) === String(subGudangAktif));
+    const isLegacy = aktifRow && (aktifRow.nama_cabang || '').toLowerCase() === SUB_GUDANG_LEGACY;
+    if (isLegacy) {
+        note.style.display = 'none';
+        grid.style.display = '';
+    } else {
+        note.style.display = 'block';
+        note.textContent = 'Sub-gudang ini belum punya pencatatan stok sendiri. Pencatatan per sub-gudang akan aktif setelah fitur transfer dari Gudang Utama dibuat.';
+        grid.style.display = 'none';
+        document.getElementById('formCard').style.display = 'none';
+        document.getElementById('tableCard').style.display = 'none';
+    }
+}
+
+function renderCabangStruktur() {
+    const box = document.getElementById('cabangStrukturContainer');
+    const subs = strukturCabang.filter(c => c.tipe === 'sub_gudang');
+    const anak = id => strukturCabang.filter(c => c.tipe !== 'sub_gudang' && String(c.induk_id) === String(id));
+    const yatim = strukturCabang.filter(c => c.tipe !== 'sub_gudang' && !c.induk_id);
+    const blok = (judul, list) => `<div style="margin-bottom:14px;">
+        <div style="font-weight:700;color:var(--text);margin-bottom:6px;">${judul} <span style="font-weight:600;font-size:11px;color:var(--text-muted);">(${list.length} cabang)</span></div>
+        <div>${list.length ? list.map(c => `<span style="display:inline-block;margin:0 8px 6px 0;padding:6px 12px;border:1.5px solid var(--border);border-radius:var(--r-md);background:var(--surface);color:var(--text);font-size:12px;font-weight:600;">🏪 ${esc(c.nama_cabang)}</span>`).join('') : '<span style="font-size:12px;">Belum ada cabang.</span>'}</div></div>`;
+    let html = subs.map(s => blok('🏭 ' + esc(s.nama_cabang), anak(s.id))).join('');
+    if (yatim.length) html += blok('🏠 Langsung di bawah Gudang Utama / belum diatur', yatim);
+    box.innerHTML = html || 'Belum ada data cabang.';
 }
 
 let selectedSKU = null;
@@ -993,6 +1077,7 @@ async function logout() {
 window.onload = () => {
     buildSidebar();
     updateClock();
+    loadStruktur();
     loadProdukList();
     loadLogistikList(); // Load daftar stok logistik/gudang manual
     setInterval(() => { if (selectedSKU) loadLedger(); }, 30000);

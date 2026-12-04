@@ -324,7 +324,7 @@
                     <input type="text" id="namaCabang" placeholder="Nama cabang baru...">
                     <button class="btn-green" onclick="tambahCabang()">+ Simpan Cabang</button>
                     <table id="tabelCabang">
-                        <thead><tr><th>Cabang</th><th>Aksi</th></tr></thead>
+                        <thead><tr><th>Cabang</th><th>Tipe</th><th>Induk</th><th>Aksi</th></tr></thead>
                         <tbody></tbody>
                     </table>
                 </div>
@@ -758,12 +758,32 @@ async function renderCabang() {
     tbody.innerHTML  = '';
     ceklis.innerHTML = `<label class="check-item"><span>Semua</span><input type="checkbox" name="cabangAkses" value="Semua"></label>`;
 
+    const subList = cabang.filter(x => x.tipe === 'sub_gudang');
     cabang.forEach(c => {
         const nama = c.nama_cabang || c;
         const id   = c.id;
-        tbody.innerHTML  += `<tr><td>${nama}</td><td><button class="btn-hapus-icon" onclick="hapusCabang(${id})" title="Hapus Data">🗑️</button></td></tr>`;
+        const isSub = c.tipe === 'sub_gudang';
+        const optInduk = `<option value="0">Gudang Utama</option>` + subList.filter(s => s.id != id)
+            .map(s => `<option value="${s.id}" ${String(c.induk_id) === String(s.id) ? 'selected' : ''}>${s.nama_cabang}</option>`).join('');
+        const tipeSel = `<select onchange="ubahStrukturCabang(${id}, this.value, ${c.induk_id || 0})" style="font-size:11px;padding:3px;">
+            <option value="cabang" ${!isSub ? 'selected' : ''}>Cabang</option>
+            <option value="sub_gudang" ${isSub ? 'selected' : ''}>Sub-gudang</option></select>`;
+        const indukSel = isSub ? '<span style="font-size:11px;color:var(--text-muted);">Gudang Utama</span>'
+            : `<select onchange="ubahStrukturCabang(${id}, 'cabang', this.value)" style="font-size:11px;padding:3px;">${optInduk}</select>`;
+        tbody.innerHTML  += `<tr><td>${nama}</td><td>${tipeSel}</td><td>${indukSel}</td><td><button class="btn-hapus-icon" onclick="hapusCabang(${id})" title="Hapus Data">🗑️</button></td></tr>`;
         ceklis.innerHTML += `<label class="check-item"><span>${nama}</span><input type="checkbox" name="cabangAkses" value="${nama}"></label>`;
     });
+}
+
+async function ubahStrukturCabang(id, tipe, induk) {
+    const res = await fetch(`${API_BASE}?action=update_cabang_struktur`, {
+        method: 'POST',
+        body: JSON.stringify({ id, tipe, induk_id: parseInt(induk) || 0 })
+    });
+    const hasil = await res.json();
+    if (hasil.status === 'success') toast.success('Struktur lokasi diperbarui!');
+    else toast.warning(hasil.message || 'Gagal menyimpan struktur');
+    renderCabang();
 }
 
 async function tambahCabang() {
@@ -778,7 +798,9 @@ async function tambahCabang() {
 async function hapusCabang(id) {
     const ok = await showConfirm('Hapus cabang ini?', 'Ya, Hapus', 'Batal', '🗑️');
     if (!ok) return;
-    await fetch(`${API_BASE}?action=del_cabang&id=${id}`);
+    const resDel = await fetch(`${API_BASE}?action=del_cabang&id=${id}`);
+    const hasilDel = await resDel.json();
+    if (hasilDel.status === 'error') { toast.warning(hasilDel.message); return; }
     toast.success('Cabang berhasil dihapus!');
     renderCabang();
 }

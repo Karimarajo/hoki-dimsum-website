@@ -281,6 +281,21 @@ $conn->query("CREATE TABLE IF NOT EXISTS hoki_cabang (
     id INT AUTO_INCREMENT PRIMARY KEY,
     nama_cabang VARCHAR(100) UNIQUE
 )");
+// Struktur lokasi: tipe 'cabang' (outlet) atau 'sub_gudang' (mis. Pekapuran); cabang punya induk
+// = id sub-gudang tempat mereka mengambil stok. Gudang Utama bukan baris di tabel ini (satu, tetap).
+$chkTipeCabang = $conn->query("SHOW COLUMNS FROM hoki_cabang LIKE 'tipe'");
+if ($chkTipeCabang && $chkTipeCabang->num_rows === 0) {
+    $conn->query("ALTER TABLE hoki_cabang ADD COLUMN tipe VARCHAR(20) NOT NULL DEFAULT 'cabang'");
+    $conn->query("ALTER TABLE hoki_cabang ADD COLUMN induk_id INT NULL DEFAULT NULL");
+    // Seed sekali (hanya saat kolom baru dibuat): Pekapuran = sub-gudang, cabang lain ikut Pekapuran.
+    $rowPkp = $conn->query("SELECT id FROM hoki_cabang WHERE LOWER(nama_cabang)='pekapuran' LIMIT 1");
+    $pkp = $rowPkp ? $rowPkp->fetch_assoc() : null;
+    if ($pkp) {
+        $pkpId = (int)$pkp['id'];
+        $conn->query("UPDATE hoki_cabang SET tipe='sub_gudang' WHERE id=$pkpId");
+        $conn->query("UPDATE hoki_cabang SET induk_id=$pkpId WHERE id<>$pkpId");
+    }
+}
 $conn->query("CREATE TABLE IF NOT EXISTS hoki_roles (
     id INT AUTO_INCREMENT PRIMARY KEY,
     nama_role VARCHAR(100) UNIQUE
@@ -834,8 +849,37 @@ switch ($action) {
     // ── CABANG ────────────────────────────────────────
     case 'get_cabang':
     case 'get_branches':
-        $res = $conn->query("SELECT id, nama_cabang FROM hoki_cabang ORDER BY nama_cabang ASC");
+        $res = $conn->query("SELECT id, nama_cabang, tipe, induk_id FROM hoki_cabang ORDER BY nama_cabang ASC");
         echo json_encode($res ? $res->fetch_all(MYSQLI_ASSOC) : []);
+        break;
+
+    // Atur struktur: tipe (cabang / sub_gudang) + induk (sub-gudang tempat cabang ambil stok)
+    case 'update_cabang_struktur':
+        $id    = (int)($input['id'] ?? 0);
+        $tipe  = ($input['tipe'] ?? '') === 'sub_gudang' ? 'sub_gudang' : 'cabang';
+        $induk = (int)($input['induk_id'] ?? 0);
+        $rc = $conn->query("SELECT id FROM hoki_cabang WHERE id=$id");
+        if (!$rc || !$rc->fetch_assoc()) { echo json_encode(["status"=>"error","message"=>"Cabang tidak ditemukan"]); break; }
+        if ($tipe === 'sub_gudang') {
+            $induk = 0; // sub-gudang langsung di bawah Gudang Utama
+        } else {
+            if ($induk > 0) {
+                $ri = $conn->query("SELECT tipe FROM hoki_cabang WHERE id=$induk");
+                $rowI = $ri ? $ri->fetch_assoc() : null;
+                if (!$rowI || $rowI['tipe'] !== 'sub_gudang' || $induk === $id) {
+                    echo json_encode(["status"=>"error","message"=>"Induk harus berupa sub-gudang"]); break;
+                }
+            }
+            // Turun dari sub-gudang jadi cabang biasa: tolak kalau masih punya cabang di bawahnya
+            $rk = $conn->query("SELECT COUNT(*) c FROM hoki_cabang WHERE induk_id=$id");
+            $kids = $rk ? (int)$rk->fetch_assoc()['c'] : 0;
+            if ($kids > 0) {
+                echo json_encode(["status"=>"error","message"=>"Masih ada $kids cabang di bawah lokasi ini. Pindahkan dulu cabangnya."]); break;
+            }
+        }
+        $indukSql = $induk > 0 ? $induk : 'NULL';
+        $conn->query("UPDATE hoki_cabang SET tipe='$tipe', induk_id=$indukSql WHERE id=$id");
+        echo json_encode(["status"=>"success"]);
         break;
 
     case 'save_cabang':
@@ -850,6 +894,11 @@ switch ($action) {
 
     case 'del_cabang':
         $id = (int)($_GET['id'] ?? 0);
+        $rk = $conn->query("SELECT COUNT(*) c FROM hoki_cabang WHERE induk_id=$id");
+        if ($rk && (int)$rk->fetch_assoc()['c'] > 0) {
+            echo json_encode(["status"=>"error","message"=>"Tidak bisa dihapus: masih ada cabang di bawah sub-gudang ini."]);
+            break;
+        }
         $conn->query("DELETE FROM hoki_cabang WHERE id=$id");
         echo json_encode(["status"=>"success"]);
         break;
