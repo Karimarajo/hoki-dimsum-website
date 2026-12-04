@@ -617,7 +617,7 @@ async function loadDefaultAudit() {
         const allBahan = await res.json();
         const defaultAudit = allBahan
             .filter(b => parseInt(b.is_stok_harian) === 1)
-            .map(b => ({ id: b.nama, bahanId: parseInt(b.id), matchNama: b.nama, nama: b.nama, satuan: b.satuan, awal: 0, laku: 0, sisa: 0, isDefault: true }));
+            .map(b => ({ id: b.nama, bahanId: parseInt(b.id), matchNama: b.nama, nama: b.nama, satuan: b.satuan, awal: 0, laku: 0, sisa: 0, isDefault: true, isDimsum: parseInt(b.is_dimsum) === 1 }));
         auditItems = defaultAudit;
     } catch (e) {
         console.error('Gagal memuat daftar audit stok harian dari bahan_baku', e);
@@ -886,6 +886,26 @@ async function fetchLaporanData() {
             } else {
                 noteEl.textContent = 'Belum ada laporan sebelumnya: isi Awal manual (sisa semalam + stok diambil hari ini).';
             }
+        }
+
+        // 3d. SUB-GUDANG, khusus DIMSUM: Awal TIDAK dikurangi yang diambil cabang, tapi dikurangi total Laku
+        // seluruh cabang. Absen pagi sudah dikurangi pengambilan, jadi pengambilan ditambah balik lalu
+        // dikurangi Laku semua cabang (setara: absen pagi + sisa yang dikembalikan cabang).
+        if (isSubGudang) {
+            try {
+                const resDim = await fetch(`${API_BASE}?action=get_dimsum_subgudang&cabang=${encodeURIComponent(cabangAktif)}&tgl=${tglDipilih}`);
+                const dim = await resDim.json();
+                const dimItems = dim.items || {};
+                auditItems.forEach(it => {
+                    const d = it.isDimsum && it.bahanId ? dimItems[it.bahanId] : null;
+                    if (d) it.awal = it.awal + (parseFloat(d.diambil) || 0) - (parseFloat(d.laku) || 0);
+                });
+                const noteEl2 = document.getElementById('auditNote');
+                if (noteEl2) {
+                    noteEl2.textContent = 'Sub-gudang: Awal = angka absen pagi (sudah dikurangi stok yang diambil cabang). Dimsum: Awal = absen pagi + diambil cabang − Laku seluruh cabang.'
+                        + ((dim.belum_lapor || []).length ? ` Cabang belum lapor penjualan: ${dim.belum_lapor.join(', ')} (Laku mereka belum terhitung).` : '');
+                }
+            } catch (_) { /* gagal: Awal dimsum tetap dari absen pagi, bisa dikoreksi manual */ }
         }
 
         // 4. Mulai Analisis Transaksi

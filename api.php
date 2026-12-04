@@ -3490,6 +3490,59 @@ switch ($action) {
         echo json_encode($out);
         break;
 
+    // Dimsum utk laporan penjualan SUB-GUDANG pada tanggal tertentu: total yang diambil cabang-cabangnya dan
+    // total Laku seluruh cabang (dari laporan penjualan mereka). Awal dimsum sub-gudang =
+    // absen pagi + diambil cabang - laku seluruh cabang (= stok pagi sebelum diambil, dikurangi yg terjual).
+    case 'get_dimsum_subgudang':
+        $nmSub = trim($_GET['cabang'] ?? '');
+        $tgl   = (isset($_GET['tgl']) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $_GET['tgl'])) ? $_GET['tgl'] : date('Y-m-d');
+        if ($nmSub === '' || hokiTipeLokasi($conn, $nmSub) !== 'sub_gudang') { echo json_encode(["items"=>new stdClass(), "belum_lapor"=>[]]); break; }
+
+        $anak = [];
+        $stA = $conn->prepare("SELECT c.nama_cabang FROM hoki_cabang c INNER JOIN hoki_cabang p ON p.id = c.induk_id WHERE p.nama_cabang = ?");
+        $stA->bind_param('s', $nmSub);
+        $stA->execute();
+        $ra = $stA->get_result();
+        while ($ra && $r = $ra->fetch_assoc()) { $anak[] = $r['nama_cabang']; }
+
+        $dimsumIds = [];
+        $rd = $conn->query("SELECT id FROM bahan_baku WHERE is_dimsum = 1");
+        while ($rd && $r = $rd->fetch_assoc()) { $dimsumIds[(int)$r['id']] = true; }
+        $mapMaster = [];
+        $rm = $conn->query("SELECT nama_item, bahan_id FROM stok_master WHERE bahan_id IS NOT NULL");
+        while ($rm && $r = $rm->fetch_assoc()) { $mapMaster[strtolower(trim($r['nama_item']))] = (int)$r['bahan_id']; }
+
+        $items = [];
+        $sudahLapor = [];
+        foreach ($anak as $nmA) {
+            $e = $conn->real_escape_string($nmA);
+            $rs = $conn->query("SELECT items_json FROM stok_history WHERE cabang='$e' AND DATE(waktu)='$tgl'");
+            while ($rs && $r = $rs->fetch_assoc()) {
+                foreach ((json_decode($r['items_json'] ?? '[]', true) ?: []) as $it) {
+                    $bid = $mapMaster[strtolower(trim($it['item'] ?? ''))] ?? 0;
+                    if ($bid > 0 && isset($dimsumIds[$bid])) {
+                        if (!isset($items[$bid])) { $items[$bid] = ['diambil'=>0, 'laku'=>0]; }
+                        $items[$bid]['diambil'] += (float)($it['qty'] ?? 0);
+                    }
+                }
+            }
+            $rl = $conn->query("SELECT audit_json FROM laporan_settlement WHERE cabang='$e' AND DATE(waktu)='$tgl'");
+            while ($rl && $r = $rl->fetch_assoc()) {
+                $sudahLapor[$nmA] = true;
+                foreach ((json_decode($r['audit_json'] ?? '[]', true) ?: []) as $it) {
+                    $bid = (int)($it['bahanId'] ?? 0);
+                    if ($bid > 0 && isset($dimsumIds[$bid])) {
+                        if (!isset($items[$bid])) { $items[$bid] = ['diambil'=>0, 'laku'=>0]; }
+                        $items[$bid]['laku'] += (float)($it['laku'] ?? 0);
+                    }
+                }
+            }
+        }
+        $belum = [];
+        foreach ($anak as $nmA) { if (empty($sudahLapor[$nmA])) { $belum[] = $nmA; } }
+        echo json_encode(["items"=>$items ? $items : new stdClass(), "belum_lapor"=>$belum]);
+        break;
+
     case 'get_audit_items_master':
         // Dipakai grid "Bahan Baku (Otomatis)" di warehouse.html. HANYA bahan baku yang
         // dicentang "Audit Stok Harian" (bahan_baku.is_stok_harian=1). Item yang centangnya
