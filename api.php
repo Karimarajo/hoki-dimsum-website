@@ -3458,14 +3458,34 @@ switch ($action) {
         }
 
         $out = [];
-        foreach ($master as $m) {
+        $dariWarehouse = [];
+        foreach ($master as $key => $m) {
             $bid = $m['bahan_id'];
             $stok = $stokW[$bid] ?? 0.0;
             $amb  = $ambil[$bid] ?? 0.0;
             $rek  = $m['dimsum'] ? $stok - $amb : $stok;
-            $out[] = ['nama_item'=>$m['nama'], 'bahan_id'=>$bid, 'is_dimsum'=>$m['dimsum'],
+            $dariWarehouse[$key] = true;
+            $out[] = ['nama_item'=>$m['nama'], 'bahan_id'=>$bid, 'is_dimsum'=>$m['dimsum'], 'sumber'=>'warehouse',
                       'stok_warehouse'=>$stok, 'diambil_cabang'=>$m['dimsum'] ? $amb : 0,
                       'rekomendasi'=>max(0, (int)round($rek))];
+        }
+
+        // Barang lain (tidak terhubung ke bahan baku audit): isi dari laporan stok sub-gudang SEBELUMNYA
+        $terakhir = [];
+        $nmSubEsc = $conn->real_escape_string($nmSub);
+        $rh = $conn->query("SELECT waktu, items_json FROM stok_history WHERE cabang='$nmSubEsc' AND DATE(waktu) < '$tglRek' ORDER BY waktu DESC LIMIT 30");
+        while ($rh && $r = $rh->fetch_assoc()) {
+            foreach ((json_decode($r['items_json'] ?? '[]', true) ?: []) as $it) {
+                $k = strtolower(trim($it['item'] ?? ''));
+                if ($k !== '' && !isset($terakhir[$k])) { $terakhir[$k] = ['qty'=>(float)($it['qty'] ?? 0), 'tgl'=>substr($r['waktu'], 0, 10), 'nama'=>$it['item']]; }
+            }
+        }
+        $rmAll = $conn->query("SELECT nama_item FROM stok_master");
+        while ($rmAll && $r = $rmAll->fetch_assoc()) {
+            $k = strtolower(trim($r['nama_item']));
+            if (isset($dariWarehouse[$k]) || !isset($terakhir[$k])) { continue; }
+            $out[] = ['nama_item'=>$r['nama_item'], 'bahan_id'=>0, 'is_dimsum'=>0, 'sumber'=>'laporan_terakhir',
+                      'tgl_terakhir'=>$terakhir[$k]['tgl'], 'rekomendasi'=>max(0, (int)round($terakhir[$k]['qty']))];
         }
         echo json_encode($out);
         break;
