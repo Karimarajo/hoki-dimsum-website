@@ -415,6 +415,48 @@ function hokiManualCabang($conn, $cbEsc, $lapWaktu, $sampai = null) {
     return $out;
 }
 
+// Tipe lokasi dari nama ('cabang' / 'sub_gudang'); null = nama tidak terdaftar di hoki_cabang.
+function hokiTipeLokasi($conn, $nama) {
+    $st = $conn->prepare("SELECT tipe FROM hoki_cabang WHERE nama_cabang = ? LIMIT 1");
+    $st->bind_param('s', $nama);
+    $st->execute();
+    $row = $st->get_result()->fetch_assoc();
+    return $row ? $row['tipe'] : null;
+}
+
+// Pengambilan stok oleh CABANG dari sub-gudang (Stok Harian) -> KELUAR di sub-gudang (warehouse_ledger),
+// kecuali bahan baku bertanda Dimsum (dikembalikan tiap tutup; dikurangi lewat Laku di laporan penjualan).
+// Idempoten per laporan stok: baris lama laporan yg sama dihapus dulu (dibatasi ke cabang + pola persis
+// "(report_id)", dan report_id wajib valid - jangan sampai LIKE '%%' menghapus semua ledger).
+// $items = null -> hanya hapus (dipakai saat laporan stok dihapus).
+function hokiSinkronLedgerAmbil($conn, $rid, $cbRaw, $items, $tgl) {
+    if (strlen($rid) < 5 || trim($cbRaw) === '') { return; }
+    $del = $conn->prepare("DELETE FROM warehouse_ledger WHERE cabang = ? AND catatan LIKE CONCAT('%(', ?, ')%')");
+    $del->bind_param('ss', $cbRaw, $rid);
+    $del->execute();
+    if ($items === null || hokiTipeLokasi($conn, $cbRaw) !== 'cabang') { return; }
+
+    $map = [];
+    $rm = $conn->query("SELECT nama_item, bahan_id FROM stok_master WHERE bahan_id IS NOT NULL");
+    while ($rm && $r = $rm->fetch_assoc()) { $map[strtolower(trim($r['nama_item']))] = (int)$r['bahan_id']; }
+    $perBahan = [];
+    foreach ((array)$items as $it) {
+        $bid = $map[strtolower(trim($it['item'] ?? ''))] ?? 0;
+        $q = (float)($it['qty'] ?? 0);
+        if ($bid > 0 && $q > 0) { $perBahan[$bid] = ($perBahan[$bid] ?? 0) + $q; }
+    }
+    foreach ($perBahan as $bid => $q) {
+        $rb = $conn->query("SELECT nama, satuan, is_dimsum FROM bahan_baku WHERE id=" . (int)$bid);
+        $bb = $rb ? $rb->fetch_assoc() : null;
+        if (!$bb || (int)$bb['is_dimsum'] === 1) { continue; }
+        $sku = $conn->real_escape_string($bb['satuan'] ? "{$bb['nama']} ({$bb['satuan']})" : $bb['nama']);
+        $cbE = $conn->real_escape_string($cbRaw);
+        $ket = $conn->real_escape_string("Diambil cabang $cbRaw, Laporan Stok ($rid)");
+        $conn->query("INSERT INTO warehouse_ledger (tgl, sku, bahan_id, masuk, keluar, cabang, catatan)
+                      VALUES ('$tgl', '$sku', " . (int)$bid . ", 0, $q, '$cbE', '$ket')");
+    }
+}
+
 $conn->query("CREATE TABLE IF NOT EXISTS stok_history (
     id INT AUTO_INCREMENT PRIMARY KEY,
     waktu TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -1711,13 +1753,23 @@ switch ($action) {
         $it  = $conn->real_escape_string(json_encode($input['items'] ?? []));
         $sql = "INSERT INTO stok_history (report_id, petugas, cabang, items_json) VALUES ('$rid','$pt','$cb','$it')
                 ON DUPLICATE KEY UPDATE petugas='$pt', cabang='$cb', items_json='$it'";
-        echo $conn->query($sql)
-            ? json_encode(["status"=>"success"])
-            : json_encode(["status"=>"error","message"=>$conn->error]);
+        if ($conn->query($sql)) {
+            // Cabang ambil stok -> kurangi sub-gudang (kecuali dimsum)
+            $rw = $conn->query("SELECT DATE(waktu) AS tgl FROM stok_history WHERE report_id='$rid' LIMIT 1");
+            $tglAmbil = ($rw && ($rowW = $rw->fetch_assoc())) ? $rowW['tgl'] : date('Y-m-d');
+            hokiSinkronLedgerAmbil($conn, trim($input['report_id'] ?? ''), trim($input['cabang'] ?? ''), $input['items'] ?? [], $tglAmbil);
+            echo json_encode(["status"=>"success"]);
+        } else {
+            echo json_encode(["status"=>"error","message"=>$conn->error]);
+        }
         break;
 
     case 'del_laporan_stok':
         $id = (int)($_GET['id'] ?? 0);
+        $rdl = $conn->query("SELECT report_id, cabang FROM stok_history WHERE id=$id");
+        if ($rdl && ($rowDl = $rdl->fetch_assoc())) {
+            hokiSinkronLedgerAmbil($conn, $rowDl['report_id'], $rowDl['cabang'], null, date('Y-m-d'));
+        }
         $conn->query("DELETE FROM stok_history WHERE id=$id");
         echo json_encode(["status"=>"success"]);
         break;
@@ -1972,14 +2024,18 @@ switch ($action) {
             // Keputusan: semua item audit HARUS dari menu Bahan Baku (punya bahanId). Item custom
             // tanpa bahanId tidak lagi ditulis ke ledger - dicatat di $dilewati & dilaporkan balik.
             $dilewati = [];
+            // Cabang biasa: non-dimsum sudah dikurangi dari sub-gudang saat DIAMBIL (Stok Harian), jadi Laku
+            // tidak dicatat lagi ke ledger sub-gudang (hindari dobel). Dimsum & sub-gudang sendiri tetap.
+            $cabangBiasa = (hokiTipeLokasi($conn, trim($input['cabang'] ?? '')) === 'cabang');
             foreach ($au_data as $item) {
                 $laku = (float)($item['laku'] ?? 0);
                 if ($laku > 0) {
                     $bahanIdItem = (int)($item['bahanId'] ?? 0);
                     $namaRaw     = trim($item['nama'] ?? '');
-                    $rbb = $bahanIdItem > 0 ? $conn->query("SELECT nama, satuan FROM bahan_baku WHERE id=$bahanIdItem") : null;
+                    $rbb = $bahanIdItem > 0 ? $conn->query("SELECT nama, satuan, is_dimsum FROM bahan_baku WHERE id=$bahanIdItem") : null;
                     $bbRow = $rbb ? $rbb->fetch_assoc() : null;
                     if (!$bbRow) { $dilewati[] = $namaRaw; continue; }
+                    if ($cabangBiasa && (int)$bbRow['is_dimsum'] !== 1) { continue; }
                     $satuanRaw = trim($bbRow['satuan'] ?? '');
                     $skuDisplay = $satuanRaw !== '' ? "{$bbRow['nama']} ($satuanRaw)" : $bbRow['nama'];
                     $namaItem = $conn->real_escape_string($skuDisplay);
