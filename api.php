@@ -3417,6 +3417,59 @@ switch ($action) {
         echo json_encode(array_slice(array_reverse($ev), 0, 150));
         break;
 
+    // Rekomendasi isian "Input Laporan Harian" Stok Harian utk SUB-GUDANG: stok warehouse sub-gudang per
+    // barang yang sudah dihubungkan ke Bahan Baku. Dimsum dikurangi pengambilan cabang-cabangnya hari ini
+    // (non-dimsum sudah dikurangi di warehouse saat cabang menyimpan Stok Harian).
+    case 'get_rekomendasi_stok_subgudang':
+        $nmSub = trim($_GET['cabang'] ?? '');
+        if ($nmSub === '' || hokiTipeLokasi($conn, $nmSub) !== 'sub_gudang') { echo json_encode([]); break; }
+        $tglRek = (isset($_GET['tgl']) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $_GET['tgl'])) ? $_GET['tgl'] : date('Y-m-d');
+
+        // Stok warehouse per bahan_id
+        $stokW = [];
+        $rw = $conn->query("SELECT bahan_id, COALESCE(SUM(masuk),0) - COALESCE(SUM(keluar),0) AS sisa FROM warehouse_ledger WHERE bahan_id > 0 GROUP BY bahan_id");
+        while ($rw && $r = $rw->fetch_assoc()) { $stokW[(int)$r['bahan_id']] = (float)$r['sisa']; }
+
+        // Cabang di bawah sub-gudang ini
+        $anak = [];
+        $stA = $conn->prepare("SELECT c.nama_cabang FROM hoki_cabang c INNER JOIN hoki_cabang p ON p.id = c.induk_id WHERE p.nama_cabang = ?");
+        $stA->bind_param('s', $nmSub);
+        $stA->execute();
+        $ra = $stA->get_result();
+        while ($ra && $r = $ra->fetch_assoc()) { $anak[] = "'" . $conn->real_escape_string($r['nama_cabang']) . "'"; }
+
+        // Peta barang Stok Harian (lowercase) -> bahan_id + penanda dimsum
+        $master = [];
+        $rm = $conn->query("SELECT m.nama_item, m.bahan_id, b.is_dimsum FROM stok_master m INNER JOIN bahan_baku b ON b.id = m.bahan_id AND b.is_stok_harian = 1");
+        while ($rm && $r = $rm->fetch_assoc()) {
+            $master[strtolower(trim($r['nama_item']))] = ['nama'=>$r['nama_item'], 'bahan_id'=>(int)$r['bahan_id'], 'dimsum'=>(int)$r['is_dimsum']];
+        }
+
+        // Pengambilan cabang-cabang hari ini per bahan_id
+        $ambil = [];
+        if ($anak) {
+            $rs = $conn->query("SELECT items_json FROM stok_history WHERE cabang IN (" . implode(',', $anak) . ") AND DATE(waktu) = '$tglRek'");
+            while ($rs && $r = $rs->fetch_assoc()) {
+                foreach ((json_decode($r['items_json'] ?? '[]', true) ?: []) as $it) {
+                    $mm = $master[strtolower(trim($it['item'] ?? ''))] ?? null;
+                    if ($mm) { $ambil[$mm['bahan_id']] = ($ambil[$mm['bahan_id']] ?? 0) + (float)($it['qty'] ?? 0); }
+                }
+            }
+        }
+
+        $out = [];
+        foreach ($master as $m) {
+            $bid = $m['bahan_id'];
+            $stok = $stokW[$bid] ?? 0.0;
+            $amb  = $ambil[$bid] ?? 0.0;
+            $rek  = $m['dimsum'] ? $stok - $amb : $stok;
+            $out[] = ['nama_item'=>$m['nama'], 'bahan_id'=>$bid, 'is_dimsum'=>$m['dimsum'],
+                      'stok_warehouse'=>$stok, 'diambil_cabang'=>$m['dimsum'] ? $amb : 0,
+                      'rekomendasi'=>max(0, (int)round($rek))];
+        }
+        echo json_encode($out);
+        break;
+
     case 'get_audit_items_master':
         // Dipakai grid "Bahan Baku (Otomatis)" di warehouse.html. HANYA bahan baku yang
         // dicentang "Audit Stok Harian" (bahan_baku.is_stok_harian=1). Item yang centangnya

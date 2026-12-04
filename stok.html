@@ -1580,6 +1580,33 @@ function updateInfoBar() {
     if (el2) el2.innerText = cabangAktif;
 }
 
+// Isi otomatis (rekomendasi) dari stok warehouse sub-gudang utk barang yang sudah dihubungkan ke Bahan Baku.
+// Staff tetap harus cek fisik & boleh koreksi sebelum simpan.
+async function isiRekomendasiSubGudang() {
+    try {
+        const res = await fetch(`${API_BASE}?action=get_rekomendasi_stok_subgudang&cabang=${encodeURIComponent(cabangAktif)}`);
+        const rek = await res.json();
+        if (!Array.isArray(rek) || !rek.length) return;
+        const byNama = {};
+        rek.forEach(r => { byNama[(r.nama_item || '').toLowerCase().trim()] = r; });
+        let terisi = 0;
+        document.querySelectorAll('.pkp-qty').forEach(input => {
+            const r = byNama[(input.getAttribute('data-nama') || '').toLowerCase().trim()];
+            const row = input.closest('.pkp-row');
+            if (!r || !row) return;
+            input.value = r.rekomendasi;
+            terisi++;
+            const tag = document.createElement('small');
+            tag.style.cssText = 'color:var(--text-muted);font-size:10px;white-space:nowrap;';
+            tag.textContent = r.is_dimsum && r.diambil_cabang > 0
+                ? `auto: ${r.stok_warehouse} − ${r.diambil_cabang} diambil cabang`
+                : 'auto dari warehouse';
+            row.insertBefore(tag, input);
+        });
+        if (terisi > 0) toast.info ? toast.info(`${terisi} barang terisi otomatis dari warehouse. Cek fisik & koreksi bila perlu.`) : toast.success(`${terisi} barang terisi otomatis dari warehouse.`);
+    } catch (e) { /* gagal ambil rekomendasi: isian tetap manual */ }
+}
+
 function initModeInput(master) {
     const isPekapuran = cabangAktif.toLowerCase().includes('pekapuran');
     if (isPekapuran) {
@@ -1594,6 +1621,7 @@ function initModeInput(master) {
                 <input type="number" class="pkp-qty" id="pkpQty_${i}" data-nama="${nama}" value="0" min="0">
             </div>`;
         }).join('');
+        isiRekomendasiSubGudang();
     } else {
         document.getElementById('modeNormal').style.display    = 'block';
         document.getElementById('modePekapuran').style.display = 'none';
