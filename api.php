@@ -383,6 +383,38 @@ if ($chkMasterBahan && $chkMasterBahan->num_rows === 0) {
     // Sekali saja: hubungkan otomatis yang namanya sama persis (tanpa beda huruf besar/kecil)
     $conn->query("UPDATE stok_master m INNER JOIN bahan_baku b ON LOWER(TRIM(b.nama)) = LOWER(TRIM(m.nama_item)) SET m.bahan_id = b.id");
 }
+// Koreksi stok CABANG manual (tambah / kurangi). qty bertanda: + tambah, - kurangi. Setiap baris
+// dicerminkan ke warehouse_ledger (ledger_id) supaya tercatat di sub-gudang utk bahan baku tsb.
+$conn->query("CREATE TABLE IF NOT EXISTS stok_cabang_manual (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    tgl DATE NOT NULL,
+    cabang VARCHAR(100) NOT NULL,
+    bahan_id INT NOT NULL,
+    qty FLOAT NOT NULL,
+    catatan VARCHAR(255) DEFAULT '',
+    petugas VARCHAR(100) DEFAULT '',
+    ledger_id INT NULL,
+    created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_cab_bahan (cabang, bahan_id),
+    INDEX idx_tgl (tgl)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
+// Total koreksi manual per bahan_id utk satu cabang yang berlaku SESUDAH laporan penjualan terakhir
+// ($lapWaktu = waktu laporan; null = belum ada laporan -> semua), s/d tanggal $sampai (opsional).
+// Aturan: tgl > tanggal laporan, atau tgl sama tapi dibuat setelah jam laporan disimpan.
+function hokiManualCabang($conn, $cbEsc, $lapWaktu, $sampai = null) {
+    $where = "cabang='$cbEsc'";
+    if ($lapWaktu) {
+        $lw = $conn->real_escape_string($lapWaktu);
+        $where .= " AND (tgl > DATE('$lw') OR (tgl = DATE('$lw') AND created_at > '$lw'))";
+    }
+    if ($sampai && preg_match('/^\d{4}-\d{2}-\d{2}$/', $sampai)) { $where .= " AND tgl <= '$sampai'"; }
+    $out = [];
+    $r = $conn->query("SELECT bahan_id, SUM(qty) AS s FROM stok_cabang_manual WHERE $where GROUP BY bahan_id");
+    while ($r && $row = $r->fetch_assoc()) { $out[(int)$row['bahan_id']] = (float)$row['s']; }
+    return $out;
+}
+
 $conn->query("CREATE TABLE IF NOT EXISTS stok_history (
     id INT AUTO_INCREMENT PRIMARY KEY,
     waktu TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -1869,20 +1901,29 @@ switch ($action) {
             echo json_encode(["tgl" => null, "items" => []]);
             break;
         }
-        $res = $conn->query("SELECT DATE(waktu) AS tgl, audit_json FROM laporan_settlement
+        $res = $conn->query("SELECT DATE(waktu) AS tgl, waktu AS wk, audit_json FROM laporan_settlement
                              WHERE cabang='$cb' AND waktu < '$sbl 00:00:00'
                              ORDER BY waktu DESC LIMIT 1");
         $row = $res ? $res->fetch_assoc() : null;
-        if (!$row) { echo json_encode(["tgl" => null, "items" => []]); break; }
         $items = [];
-        foreach ((json_decode($row['audit_json'] ?? '[]', true) ?: []) as $it) {
-            $items[] = [
-                'bahanId' => (int)($it['bahanId'] ?? 0),
-                'nama'    => $it['nama'] ?? '',
-                'sisa'    => (float)($it['sisa'] ?? 0),
-            ];
+        if ($row) {
+            foreach ((json_decode($row['audit_json'] ?? '[]', true) ?: []) as $it) {
+                $items[(int)($it['bahanId'] ?? 0) . '|' . ($it['nama'] ?? '')] = [
+                    'bahanId' => (int)($it['bahanId'] ?? 0),
+                    'nama'    => $it['nama'] ?? '',
+                    'sisa'    => (float)($it['sisa'] ?? 0),
+                ];
+            }
         }
-        echo json_encode(["tgl" => $row['tgl'], "items" => $items]);
+        // Koreksi manual (Warehouse > Cabang) sesudah laporan terakhir s/d tanggal laporan yg sedang dibuka
+        $sampaiTgl = $_GET['sampai'] ?? $sbl;
+        $man = hokiManualCabang($conn, $cb, $row ? $row['wk'] : null, $sampaiTgl);
+        foreach ($man as $bid => $q) {
+            $ketemu = false;
+            foreach ($items as $k => $v) { if ($v['bahanId'] === $bid) { $items[$k]['sisa'] += $q; $ketemu = true; } }
+            if (!$ketemu) { $items["$bid|"] = ['bahanId'=>$bid, 'nama'=>'', 'sisa'=>$q]; }
+        }
+        echo json_encode(["tgl" => $row ? $row['tgl'] : null, "items" => array_values($items)]);
         break;
 
     case 'save_laporan':
@@ -3178,7 +3219,7 @@ switch ($action) {
 
         // Dasar: laporan penjualan terakhir cabang
         $tglLap = null;
-        $rl = $conn->query("SELECT DATE(waktu) AS tgl, audit_json FROM laporan_settlement WHERE cabang='$cb' ORDER BY waktu DESC LIMIT 1");
+        $rl = $conn->query("SELECT DATE(waktu) AS tgl, waktu AS wk, audit_json FROM laporan_settlement WHERE cabang='$cb' ORDER BY waktu DESC LIMIT 1");
         $lap = $rl ? $rl->fetch_assoc() : null;
         if ($lap) {
             $tglLap = $lap['tgl'];
@@ -3197,7 +3238,127 @@ switch ($action) {
                 if ($bid > 0 && isset($items[$bid])) { $items[$bid]['stok'] += (float)($it['qty'] ?? 0); }
             }
         }
+        // Koreksi manual sesudah laporan terakhir
+        foreach (hokiManualCabang($conn, $cb, $lap ? $lap['wk'] : null) as $bid => $q) {
+            if (isset($items[$bid])) { $items[$bid]['stok'] += $q; }
+        }
         echo json_encode(["tgl_laporan"=>$tglLap, "items"=>array_values($items)]);
+        break;
+
+    // Tambah / kurangi stok cabang manual. 'tambah' = barang diambil dari sub-gudang -> KELUAR di
+    // sub-gudang; 'kurang' = barang dikembalikan ke sub-gudang -> MASUK di sub-gudang.
+    case 'save_stok_cabang_manual':
+        $cbRaw = trim($input['cabang'] ?? '');
+        $cb    = $conn->real_escape_string($cbRaw);
+        $bid   = (int)($input['bahan_id'] ?? 0);
+        $qty   = (float)($input['qty'] ?? 0);
+        $mode  = ($input['mode'] ?? '') === 'kurang' ? 'kurang' : 'tambah';
+        $tgl   = $input['tgl'] ?? date('Y-m-d');
+        $cat   = trim($input['catatan'] ?? '');
+        $ptg   = $conn->real_escape_string($input['petugas'] ?? '');
+        if ($cbRaw === '' || $bid <= 0 || $qty <= 0 || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $tgl)) {
+            echo json_encode(["status"=>"error","message"=>"Data tidak valid (cabang, barang, jumlah > 0, tanggal)"]); break;
+        }
+        $rb = $conn->query("SELECT nama, satuan FROM bahan_baku WHERE id=$bid");
+        $bb = $rb ? $rb->fetch_assoc() : null;
+        if (!$bb) { echo json_encode(["status"=>"error","message"=>"Bahan baku tidak ditemukan"]); break; }
+        $rc = $conn->query("SELECT c.nama_cabang, p.nama_cabang AS induk FROM hoki_cabang c LEFT JOIN hoki_cabang p ON p.id = c.induk_id WHERE c.nama_cabang='$cb'");
+        $cr = $rc ? $rc->fetch_assoc() : null;
+        if (!$cr) { echo json_encode(["status"=>"error","message"=>"Cabang tidak ditemukan"]); break; }
+        $induk = $cr['induk'] ?: 'Gudang Utama';
+
+        $signed = $mode === 'kurang' ? -$qty : $qty;
+        $ketLedger = ($mode === 'kurang' ? "Kembali dari cabang $cbRaw" : "Diambil cabang $cbRaw") . " (manual, oleh " . ($input['petugas'] ?? '-') . ")" . ($cat !== '' ? ": $cat" : '');
+        $ketLedgerEsc = $conn->real_escape_string(mb_substr($ketLedger, 0, 250));
+        $skuDisp = $conn->real_escape_string($bb['satuan'] ? "{$bb['nama']} ({$bb['satuan']})" : $bb['nama']);
+        $masukL  = $mode === 'kurang' ? $qty : 0;
+        $keluarL = $mode === 'tambah' ? $qty : 0;
+        $okL = $conn->query("INSERT INTO warehouse_ledger (tgl, sku, bahan_id, masuk, keluar, cabang, catatan)
+                             VALUES ('$tgl', '$skuDisp', $bid, $masukL, $keluarL, '$cb', '$ketLedgerEsc')");
+        if (!$okL) { echo json_encode(["status"=>"error","message"=>$conn->error]); break; }
+        $ledgerId = (int)$conn->insert_id;
+        $catEsc = $conn->real_escape_string($cat);
+        $ok = $conn->query("INSERT INTO stok_cabang_manual (tgl, cabang, bahan_id, qty, catatan, petugas, ledger_id)
+                            VALUES ('$tgl', '$cb', $bid, $signed, '$catEsc', '$ptg', $ledgerId)");
+        if (!$ok) {
+            $conn->query("DELETE FROM warehouse_ledger WHERE id=$ledgerId");
+            echo json_encode(["status"=>"error","message"=>$conn->error]); break;
+        }
+        echo json_encode(["status"=>"success", "sub_gudang"=>$induk]);
+        break;
+
+    case 'del_stok_cabang_manual':
+        $mid = (int)($_GET['id'] ?? 0);
+        $rm = $conn->query("SELECT ledger_id FROM stok_cabang_manual WHERE id=$mid");
+        $mr = $rm ? $rm->fetch_assoc() : null;
+        if (!$mr) { echo json_encode(["status"=>"error","message"=>"Data tidak ditemukan"]); break; }
+        if ((int)$mr['ledger_id'] > 0) { $conn->query("DELETE FROM warehouse_ledger WHERE id=" . (int)$mr['ledger_id']); }
+        $conn->query("DELETE FROM stok_cabang_manual WHERE id=$mid");
+        echo json_encode(["status"=>"success"]);
+        break;
+
+    // Jejak (riwayat) satu bahan baku di satu cabang: ambil stok (Stok Harian), laporan penjualan, koreksi manual.
+    // Saldo mengikuti rumus stok cabang: laporan penjualan = titik acuan (saldo := sisa), ambil/manual = tambah/kurang.
+    case 'get_jejak_stok_cabang':
+        $cb  = $conn->real_escape_string($_GET['cabang'] ?? '');
+        $bid = (int)($_GET['bahan_id'] ?? 0);
+        if ($cb === '' || $bid <= 0) { echo json_encode([]); break; }
+        $ev = [];
+
+        $mapMaster = [];
+        $rm = $conn->query("SELECT nama_item, bahan_id FROM stok_master WHERE bahan_id IS NOT NULL");
+        while ($rm && $r = $rm->fetch_assoc()) { $mapMaster[strtolower(trim($r['nama_item']))] = (int)$r['bahan_id']; }
+
+        $rs = $conn->query("SELECT report_id, petugas, waktu, items_json FROM stok_history WHERE cabang='$cb' ORDER BY waktu DESC LIMIT 400");
+        while ($rs && $r = $rs->fetch_assoc()) {
+            $q = 0;
+            foreach ((json_decode($r['items_json'] ?? '[]', true) ?: []) as $it) {
+                if (($mapMaster[strtolower(trim($it['item'] ?? ''))] ?? 0) === $bid) { $q += (float)($it['qty'] ?? 0); }
+            }
+            if ($q > 0) {
+                $ev[] = ['key'=>substr($r['waktu'],0,10).' 00:00:01', 'waktu'=>$r['waktu'], 'jenis'=>'ambil',
+                         'ket'=>"Ambil stok dari sub-gudang (Laporan Stok {$r['report_id']})", 'masuk'=>$q, 'keluar'=>0,
+                         'petugas'=>$r['petugas'], 'anchor'=>null, 'manual_id'=>null];
+            }
+        }
+
+        $rl = $conn->query("SELECT report_id, petugas, waktu, audit_json FROM laporan_settlement WHERE cabang='$cb' ORDER BY waktu DESC LIMIT 400");
+        while ($rl && $r = $rl->fetch_assoc()) {
+            foreach ((json_decode($r['audit_json'] ?? '[]', true) ?: []) as $it) {
+                if ((int)($it['bahanId'] ?? 0) !== $bid) { continue; }
+                $aw = (float)($it['awal'] ?? 0); $lk = (float)($it['laku'] ?? 0); $ss = (float)($it['sisa'] ?? 0);
+                $ev[] = ['key'=>$r['waktu'], 'waktu'=>$r['waktu'], 'jenis'=>'laporan',
+                         'ket'=>"Laporan Penjualan {$r['report_id']}: Awal $aw, Laku $lk, Sisa $ss", 'masuk'=>0, 'keluar'=>$lk,
+                         'petugas'=>$r['petugas'], 'anchor'=>$ss, 'manual_id'=>null];
+            }
+        }
+
+        $rmn = $conn->query("SELECT id, tgl, qty, catatan, petugas, created_at FROM stok_cabang_manual WHERE cabang='$cb' AND bahan_id=$bid ORDER BY id DESC LIMIT 400");
+        while ($rmn && $r = $rmn->fetch_assoc()) {
+            $q = (float)$r['qty'];
+            $dibuat = $r['created_at'] ?: ($r['tgl'] . ' 12:00:00');
+            $key = (substr($dibuat, 0, 10) === $r['tgl']) ? $dibuat : ($r['tgl'] . ' 12:00:00');
+            $ev[] = ['key'=>$key, 'waktu'=>$key, 'jenis'=>'manual',
+                     'ket'=>($q >= 0 ? 'Tambah manual' : 'Kurangi manual') . ($r['catatan'] !== '' ? ': ' . $r['catatan'] : '') . ' (tercatat di sub-gudang)',
+                     'masuk'=>$q > 0 ? $q : 0, 'keluar'=>$q < 0 ? -$q : 0,
+                     'petugas'=>$r['petugas'], 'anchor'=>null, 'manual_id'=>(int)$r['id']];
+        }
+
+        usort($ev, function ($x, $y) {
+            $c = strcmp($x['key'], $y['key']);
+            if ($c !== 0) { return $c; }
+            if (($x['jenis'] === 'laporan') !== ($y['jenis'] === 'laporan')) { return $x['jenis'] === 'laporan' ? 1 : -1; }
+            return ((int)$x['manual_id']) <=> ((int)$y['manual_id']);
+        });
+        $saldo = 0.0;
+        foreach ($ev as &$e) {
+            if ($e['anchor'] !== null) { $saldo = $e['anchor']; }
+            else { $saldo += $e['masuk'] - $e['keluar']; }
+            $e['saldo'] = $saldo;
+            unset($e['key'], $e['anchor']);
+        }
+        unset($e);
+        echo json_encode(array_slice(array_reverse($ev), 0, 150));
         break;
 
     case 'get_audit_items_master':

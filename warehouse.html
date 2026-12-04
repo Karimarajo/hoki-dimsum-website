@@ -350,6 +350,43 @@
                 <div id="cabangStrukturContainer" style="font-size:13px;color:var(--text-muted);">⏳ Memuat struktur cabang...</div>
                 <p style="font-size:11px;color:var(--text-muted);margin-top:12px;">Atur sub-gudang dan afiliasi cabang di Manajemen User → Cabang &amp; Role.</p>
             </div>
+
+            <!-- JEJAK + KOREKSI MANUAL satu bahan baku di cabang terpilih -->
+            <div class="wh-card" id="jejakCabangCard" style="display:none;">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+                    <div class="wh-card-title" id="jejakCabangTitle" style="margin-bottom:0;">📋 Jejak Stok</div>
+                    <button class="btn-close-x" onclick="tutupJejakCabang()" title="Tutup">&times;</button>
+                </div>
+                <div class="wh-form-row">
+                    <div class="wh-form-group">
+                        <label for="jcTgl">Tanggal</label>
+                        <input type="date" id="jcTgl">
+                    </div>
+                    <div class="wh-form-group">
+                        <label for="jcMode">Mode</label>
+                        <select id="jcMode" style="height:38px; padding:0 12px; border:1.5px solid var(--border); border-radius:var(--r-md); background:var(--surface); color:var(--text); width:140px;">
+                            <option value="tambah">Tambah (+)</option>
+                            <option value="kurang">Kurangi (−)</option>
+                        </select>
+                    </div>
+                    <div class="wh-form-group">
+                        <label for="jcQty">Jumlah</label>
+                        <input type="number" id="jcQty" min="1" step="1" placeholder="0" style="width:100px;">
+                    </div>
+                    <div class="wh-form-group" style="flex:1;min-width:160px;">
+                        <label for="jcCatatan">Catatan</label>
+                        <input type="text" id="jcCatatan" placeholder="Cth: tambahan stok, barang rusak, dikembalikan">
+                    </div>
+                    <button class="btn-simpan" onclick="simpanManualCabang()" style="height:38px;align-self:flex-end;white-space:nowrap;">💾 Simpan</button>
+                </div>
+                <p style="font-size:11px;color:var(--text-muted);margin:0 0 12px;">Tambah = barang diambil dari sub-gudang (keluar di sub-gudang). Kurangi = barang dikembalikan ke sub-gudang (masuk di sub-gudang). Otomatis tercatat di Warehouse › Sub-Gudang untuk bahan baku ini.</p>
+                <div class="wh-table-wrap">
+                    <table class="wh-tbl">
+                        <thead><tr><th>Waktu</th><th>Keterangan</th><th>Masuk</th><th>Keluar</th><th>Saldo</th><th style="width:40px;text-align:center;">Aksi</th></tr></thead>
+                        <tbody id="jcTbody"><tr><td class="wh-empty-td" colspan="6">Memuat...</td></tr></tbody>
+                    </table>
+                </div>
+            </div>
         </div>
 
         <!-- MODAL PENDAFTARAN BARANG GUDANG -->
@@ -696,6 +733,89 @@ function renderSubGudangPicker() {
 }
 
 let cabangAktifWh = null;
+let jcBahan = null;      // bahan_id yang jejaknya sedang dibuka
+let jcCabang = null;     // nama cabang untuk jejak tsb
+let jcNama = '';
+
+function tutupJejakCabang() {
+    jcBahan = null;
+    document.getElementById('jejakCabangCard').style.display = 'none';
+    renderCabangStruktur();
+}
+
+async function bukaJejakCabang(bahanId, nama, cabangNama) {
+    jcBahan = bahanId; jcNama = nama; jcCabang = cabangNama;
+    const card = document.getElementById('jejakCabangCard');
+    card.style.display = '';
+    document.getElementById('jejakCabangTitle').textContent = `📋 Jejak ${nama} — ${cabangNama}`;
+    document.getElementById('jcTgl').value = new Date().toLocaleDateString('en-CA');
+    document.querySelectorAll('#stokCabangGrid .wh-item-card').forEach(c => c.classList.toggle('active', String(c.dataset.bid) === String(bahanId)));
+    await muatJejakCabang();
+    card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+async function muatJejakCabang() {
+    if (!jcBahan) return;
+    const tb = document.getElementById('jcTbody');
+    try {
+        const res = await fetch(`${API_BASE}?action=get_jejak_stok_cabang&cabang=${encodeURIComponent(jcCabang)}&bahan_id=${jcBahan}`);
+        const rows = await res.json();
+        if (!Array.isArray(rows) || !rows.length) {
+            tb.innerHTML = '<tr><td class="wh-empty-td" colspan="6">Belum ada jejak untuk bahan baku ini di cabang ini.</td></tr>';
+            return;
+        }
+        tb.innerHTML = rows.map(r => {
+            const del = r.manual_id ? `<button class="btn-hapus-icon" onclick="hapusManualCabang(${r.manual_id})" title="Hapus koreksi ini (ikut terhapus di sub-gudang)">🗑️</button>` : '';
+            const wk = (r.waktu || '').slice(0, 16).replace('T', ' ');
+            return `<tr>
+                <td style="white-space:nowrap;font-size:11px;">${esc(wk)}</td>
+                <td style="font-size:12px;">${esc(r.ket)}${r.petugas ? ` <small style="color:var(--text-muted);">· ${esc(r.petugas)}</small>` : ''}</td>
+                <td style="color:#2e7d32;font-weight:700;">${r.masuk ? '+' + Number(r.masuk).toLocaleString('id-ID') : ''}</td>
+                <td style="color:var(--red);font-weight:700;">${r.keluar ? '−' + Number(r.keluar).toLocaleString('id-ID') : ''}</td>
+                <td><b>${Number(r.saldo).toLocaleString('id-ID')}</b></td>
+                <td style="text-align:center;">${del}</td></tr>`;
+        }).join('');
+    } catch (e) {
+        tb.innerHTML = '<tr><td class="wh-empty-td" colspan="6">⚠️ Gagal memuat jejak.</td></tr>';
+    }
+}
+
+async function simpanManualCabang() {
+    if (!jcBahan) return;
+    const qty = parseFloat(document.getElementById('jcQty').value) || 0;
+    if (qty <= 0) return toast.warning('Isi jumlah lebih dari 0!');
+    const user = JSON.parse(localStorage.getItem('currentUser') || '{}');
+    const res = await fetch(`${API_BASE}?action=save_stok_cabang_manual`, {
+        method: 'POST',
+        body: JSON.stringify({
+            cabang: jcCabang, bahan_id: jcBahan, qty,
+            mode: document.getElementById('jcMode').value,
+            tgl: document.getElementById('jcTgl').value,
+            catatan: document.getElementById('jcCatatan').value.trim(),
+            petugas: user.fullName || user.user || ''
+        })
+    });
+    const hasil = await res.json();
+    if (hasil.status !== 'success') return toast.error(hasil.message || 'Gagal menyimpan');
+    toast.success('Tersimpan & tercatat di sub-gudang ' + (hasil.sub_gudang || ''));
+    document.getElementById('jcQty').value = '';
+    document.getElementById('jcCatatan').value = '';
+    await muatJejakCabang();
+    renderCabangStruktur();
+    loadProdukList();
+}
+
+async function hapusManualCabang(id) {
+    const ok = await showConfirm('Hapus koreksi manual ini? Catatan di sub-gudang ikut terhapus.', 'Ya, Hapus', 'Batal', '🗑️');
+    if (!ok) return;
+    const res = await fetch(`${API_BASE}?action=del_stok_cabang_manual&id=${id}`);
+    const hasil = await res.json();
+    if (hasil.status !== 'success') return toast.error(hasil.message || 'Gagal menghapus');
+    toast.success('Koreksi dihapus');
+    await muatJejakCabang();
+    renderCabangStruktur();
+    loadProdukList();
+}
 
 function pilihCabangWh(id) {
     cabangAktifWh = id;
@@ -738,7 +858,7 @@ async function renderCabangStruktur() {
         grid.innerHTML = data.items.map(p => {
             const stok = parseFloat(p.stok) || 0;
             const unit = p.satuan ? ' ' + p.satuan : '';
-            return `<div class="wh-item-card" style="cursor:default;">
+            return `<div class="wh-item-card ${String(jcBahan) === String(p.bahan_id) ? 'active' : ''}" style="cursor:pointer;" data-bid="${p.bahan_id}" data-nama="${esc(p.nama)}" data-cab="${esc(aktif.nama_cabang)}" onclick="bukaJejakCabang(this.dataset.bid, this.dataset.nama, this.dataset.cab)">
                 <h4 class="wh-item-card-name">${esc(p.nama)}</h4>
                 <p class="wh-item-card-stock ${sisaClass(stok)}">Stok: <span>${stok.toLocaleString('id-ID')}${unit}</span></p>
             </div>`;

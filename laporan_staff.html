@@ -826,7 +826,7 @@ async function fetchLaporanData() {
             const cbRow = (Array.isArray(listCb) ? listCb : []).find(c => c.nama_cabang === cabangAktif);
             isSubGudang = !!(cbRow && cbRow.tipe === 'sub_gudang');
             if (cbRow && !isSubGudang) {
-                const resSisa = await fetch(`${API_BASE}?action=get_sisa_terakhir&cabang=${encodeURIComponent(cabangAktif)}&sebelum=${tglDipilih}`);
+                const resSisa = await fetch(`${API_BASE}?action=get_sisa_terakhir&cabang=${encodeURIComponent(cabangAktif)}&sebelum=${tglDipilih}&sampai=${tglDipilih}`);
                 sisaSemalam = await resSisa.json();
             }
         } catch (_) { /* gagal ambil sisa semalam: Awal tetap bisa diisi manual */ }
