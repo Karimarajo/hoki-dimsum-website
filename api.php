@@ -1836,6 +1836,31 @@ switch ($action) {
         echo json_encode($res ? $res->fetch_all(MYSQLI_ASSOC) : []);
         break;
 
+    // Sisa stok per item dari laporan penjualan TERAKHIR sebuah cabang sebelum tanggal tertentu
+    // (dipakai utk prefill "Awal" laporan malam = sisa semalam + ambil pagi).
+    case 'get_sisa_terakhir':
+        $cb  = $conn->real_escape_string($_GET['cabang'] ?? '');
+        $sbl = $_GET['sebelum'] ?? '';
+        if ($cb === '' || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $sbl)) {
+            echo json_encode(["tgl" => null, "items" => []]);
+            break;
+        }
+        $res = $conn->query("SELECT DATE(waktu) AS tgl, audit_json FROM laporan_settlement
+                             WHERE cabang='$cb' AND waktu < '$sbl 00:00:00'
+                             ORDER BY waktu DESC LIMIT 1");
+        $row = $res ? $res->fetch_assoc() : null;
+        if (!$row) { echo json_encode(["tgl" => null, "items" => []]); break; }
+        $items = [];
+        foreach ((json_decode($row['audit_json'] ?? '[]', true) ?: []) as $it) {
+            $items[] = [
+                'bahanId' => (int)($it['bahanId'] ?? 0),
+                'nama'    => $it['nama'] ?? '',
+                'sisa'    => (float)($it['sisa'] ?? 0),
+            ];
+        }
+        echo json_encode(["tgl" => $row['tgl'], "items" => $items]);
+        break;
+
     case 'save_laporan':
         $ridRaw  = trim($input['report_id'] ?? '');
         $rid     = $conn->real_escape_string($ridRaw);

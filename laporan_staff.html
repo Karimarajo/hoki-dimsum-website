@@ -456,6 +456,7 @@
 
                 <div class="section-title">📉 Audit Stok</div>
                 <p style="font-size:11px;color:var(--text-muted);margin:0 0 8px;">Daftar item audit diatur di menu Bahan Baku (centang "Audit Stok Harian").</p>
+                <p id="auditNote" style="font-size:11px;color:var(--red);font-weight:600;margin:0 0 8px;"></p>
 
                 <div style="overflow-x:auto;-webkit-overflow-scrolling:touch;">
                 <table id="tableAudit">
@@ -814,6 +815,21 @@ async function fetchLaporanData() {
             fetch(`${API_BASE}?action=get_laporan_stok&role=${currentUser.role}&cabang=${encodeURIComponent(currentUser.cabang || cabangAktif)}`)
         ]);
 
+        // 2b. Sisa semalam (laporan penjualan terakhir sebelum tanggal ini) - hanya utk CABANG biasa.
+        // Sub-gudang (Pekapuran) tetap pakai alur sendiri: Awal = angka absen pagi yg sudah dikurangi pengambilan cabang.
+        let sisaSemalam = { tgl: null, items: [] };
+        let isSubGudang = false;
+        try {
+            const resCb = await fetch(`${API_BASE}?action=get_cabang`);
+            const listCb = await resCb.json();
+            const cbRow = (Array.isArray(listCb) ? listCb : []).find(c => c.nama_cabang === cabangAktif);
+            isSubGudang = !!(cbRow && cbRow.tipe === 'sub_gudang');
+            if (cbRow && !isSubGudang) {
+                const resSisa = await fetch(`${API_BASE}?action=get_sisa_terakhir&cabang=${encodeURIComponent(cabangAktif)}&sebelum=${tglDipilih}`);
+                sisaSemalam = await resSisa.json();
+            }
+        } catch (_) { /* gagal ambil sisa semalam: Awal tetap bisa diisi manual */ }
+
         const masterHpp = await resHpp.json();
         const transactions = await resTrx.json();
         const stokHistory = await resStok.json();
@@ -839,6 +855,25 @@ async function fetchLaporanData() {
                 }
             });
         });
+
+        // 3c. Awal = sisa semalam + stok yang diambil hari ini (staff tetap bisa koreksi manual).
+        // Kalau belum ada laporan sebelumnya, sisa semalam = 0 dan staff mengisi total manual.
+        let adaSisa = 0;
+        (sisaSemalam.items || []).forEach(s => {
+            const idx = auditItems.findIndex(a => (s.bahanId && a.bahanId) ? a.bahanId === s.bahanId
+                : (a.matchNama || a.nama).toLowerCase().trim() === (s.nama || '').toLowerCase().trim());
+            if (idx > -1) { auditItems[idx].awal += parseFloat(s.sisa) || 0; adaSisa++; }
+        });
+        const noteEl = document.getElementById('auditNote');
+        if (noteEl) {
+            if (isSubGudang) {
+                noteEl.textContent = 'Sub-gudang: Awal = angka absen pagi (sudah dikurangi stok yang diambil cabang).';
+            } else if (sisaSemalam.tgl) {
+                noteEl.textContent = `Awal = sisa laporan ${sisaSemalam.tgl} + stok diambil hari ini. Koreksi kalau tidak sesuai.`;
+            } else {
+                noteEl.textContent = 'Belum ada laporan sebelumnya: isi Awal manual (sisa semalam + stok diambil hari ini).';
+            }
+        }
 
         // 4. Mulai Analisis Transaksi
         transactions.forEach(t => {
