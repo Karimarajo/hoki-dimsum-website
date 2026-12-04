@@ -248,7 +248,7 @@
         cursor: pointer;
     }
     </style>
-    <script src="config.js?v=20260927"></script>
+    <script src="config.js?v=20261204"></script>
 </head>
 <body>
 
@@ -447,7 +447,7 @@ function buildSidebar() {
     let frontline = navItem('🛒','Kasir','dashboard.html')
         + navItem('📄','History Transaksi','history.html')
         + navItem('📦','Stok Harian','stok.html')
-        + navItem('🚚','Restock Barang','restock.html')
+        + (HOKI_SUB_GUDANG ? navItem('🚚','Restock Barang','restock.html') : '')
         + navItem('🚀','Laporan Penjualan','laporan_staff.html')
         + navItem('🏆','Performa','performa.html')
         + navItem('📚','Edukasi & SOP','edukasi.html');
@@ -516,10 +516,10 @@ setInterval(updateClock, 1000);
 function buildMoreMenu() {
     const role = currentUser.role;
     const items = [
-        {icon:'🚚',label:'Restock',link:'restock.html'},
         {icon:'📚',label:'Edukasi & SOP',link:'edukasi.html'},
         {icon:'🏆',label:'Performa',link:'performa.html'}
     ];
+    if (HOKI_SUB_GUDANG) items.unshift({icon:'🚚',label:'Restock',link:'restock.html'});
     if (['Senior Staff','SPV','Owner','VIP'].includes(role)) {
         items.push({icon:'🍱',label:'Produk',link:'produk.html'});
         items.push({icon:'📈',label:'Rekapan',link:'rekap.html'});
