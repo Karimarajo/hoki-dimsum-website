@@ -112,7 +112,7 @@
     }
 
     </style>
-  <script src="config.js?v=20261205"></script>
+  <script src="config.js?v=20261206"></script>
 </head>
 <body>
 
@@ -234,7 +234,7 @@ function buildSidebar() {
             <span class="nav-label">${label}</span>
         </button>`;
     };
-    const PAGES_FRONTLINE = ['dashboard.html','history.html','stok.html','restock.html','laporan_staff.html','performa.html','edukasi.html'];
+    const PAGES_FRONTLINE = ['dashboard.html','history.html','stok.html','restock.html','monitoring_stok.html','laporan_staff.html','performa.html','edukasi.html'];
     const PAGES_MGMT      = ['rekap.html','produk.html'];
     const PAGES_EXEC      = ['laporan.html','statistik.html','promo.html','bahan_baku.html','hpp_produk.html','belanja.html','warehouse.html','salary_staff.html','customer_hoki.html','pelamar_kerja.html'];
     const PAGES_VIP       = ['user.html','login_history.html','manajemen_penilaian.html'];
@@ -265,6 +265,7 @@ function buildSidebar() {
         + navItem('📄','History Transaksi','history.html')
         + navItem('📦','Stok Harian','stok.html')
         + (HOKI_SUB_GUDANG ? navItem('🚚','Restock Barang','restock.html') : '')
+        + navItem('📊','Monitoring Stok','monitoring_stok.html')
         + navItem('🚀','Laporan Penjualan','laporan_staff.html')
         + navItem('🏆','Performa','performa.html');
     let edukasiItem = navItem('📚','Edukasi & SOP','edukasi.html');
@@ -337,7 +338,7 @@ setInterval(updateClock, 1000);
 /* ── MORE MENU ── */
 function buildMoreMenu() {
     const role = currentUser.role;
-    const items = HOKI_SUB_GUDANG ? [{icon:'🚚',label:'Restock',link:'restock.html'}] : [];
+    const items = [{icon:'📊',label:'Monitoring Stok',link:'monitoring_stok.html'}].concat(HOKI_SUB_GUDANG ? [{icon:'🚚',label:'Restock',link:'restock.html'}] : []);
     items.push({icon:'📚',label:'Edukasi & SOP',link:'edukasi.html'});
     items.push({icon:'🏆',label:'Performa',link:'performa.html'});
     if (['Senior Staff','SPV','Owner','VIP'].includes(role)) {

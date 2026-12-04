@@ -1,0 +1,713 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Hoki POS - Monitoring Stok</title>
+    <link rel="icon" href="Assets/2.png">
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#d32f2f">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="apple-mobile-web-app-title" content="Hoki POS">
+    <link rel="apple-touch-icon" href="Assets/2.png">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Nunito:ital,wght@0,400;0,500;0,600;0,700;0,800;1,400&family=DM+Mono:wght@400;500&family=Poppins:wght@700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css?v=20260501">
+    <style>
+
+    .btn-hapus-icon {
+        background: #fff5f5;
+        border: 1px solid #feb2b2;
+        color: var(--red);
+        padding: 4px 8px;
+        border-radius: var(--r-sm);
+        cursor: pointer;
+        font-size: 14px;
+        transition: all 0.2s;
+    }
+    
+    .btn-hapus-icon:hover {
+        background: var(--red);
+        color: white;
+    }
+    
+    .wh-card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--r-lg);
+        box-shadow: var(--sh-sm);
+        padding: 16px;
+        margin-bottom: 12px;
+    }
+
+    .wh-card-title {
+        font-size: 10px;
+        font-weight: 700;
+        color: var(--text-muted);
+        text-transform: uppercase;
+        letter-spacing: 0.8px;
+        margin-bottom: 12px;
+    }
+
+    /* Grid Layout untuk Kotak Bahan Baku */
+    .wh-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+        gap: 12px;
+        margin-bottom: 8px;
+    }
+
+    .wh-item-card {
+        background: var(--surface);
+        border: 1.5px solid var(--border);
+        border-radius: var(--r-md);
+        padding: 16px;
+        box-shadow: var(--sh-sm);
+        cursor: pointer;
+        display: flex;
+        flex-direction: column;
+        transition: all 0.2s ease;
+    }
+
+    /* Fallback jarak antar-anak flex (gap tidak didukung Chrome flex < 84) */
+    .wh-item-card > * + * { margin-top: 8px; }
+
+    .wh-item-card:hover {
+        border-color: var(--red);
+        box-shadow: var(--sh-md);
+        transform: translateY(-2px);
+    }
+
+    .wh-item-card.active {
+        border-color: var(--red);
+        background: #fff5f5;
+        box-shadow: 0 0 0 3px rgba(211, 47, 47, 0.1);
+    }
+
+    .wh-item-card-name {
+        font-size: 14px;
+        font-weight: 700;
+        color: var(--text);
+        margin: 0;
+        line-height: 1.2;
+    }
+
+    .wh-item-card-stock {
+        font-size: 12px;
+        color: var(--text-muted);
+        font-weight: 500;
+        margin: 0;
+    }
+
+    .wh-item-card-stock span {
+        font-family: 'DM Mono', monospace;
+        font-weight: 700;
+        font-size: 14px;
+    }
+
+    .wh-item-card-stock.danger span {
+        color: var(--red);
+    }
+    
+    .wh-item-card-stock.warn span {
+        color: #ca8a04;
+    }
+
+    .wh-item-card-stock.ok span {
+        color: #16a34a;
+    }
+
+    .wh-item-card-stock.yellow span {
+        color: #a16207;
+    }
+
+    /* Form input masuk */
+    .wh-form-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-end;
+    }
+
+    /* Fallback wrap: flex-wrap:wrap dengan >2 anak, jadi margin-left dan
+       margin-top sekaligus dipasang. Trade-off: anak pertama di baris hasil
+       wrap kedua dst akan dapat margin-left kecil yang tidak perlu — ini
+       lebih baik daripada elemen numpuk/bertabrakan. */
+    .wh-form-row > * + * { margin-left: 10px; margin-top: 10px; }
+
+    .wh-form-group {
+        display: flex;
+        flex-direction: column;
+    }
+
+    .wh-form-group > * + * { margin-top: 5px; }
+
+    .wh-form-group label {
+        font-size: 10px;
+        font-weight: 700;
+        color: var(--text-muted);
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+    }
+
+    .wh-form-group input {
+        height: 38px;
+        padding: 0 12px;
+        border: 1.5px solid var(--border);
+        border-radius: var(--r-md);
+        font-size: 13px;
+        font-family: 'Nunito', sans-serif;
+        background: var(--surface);
+        color: var(--text);
+        outline: none;
+        transition: border-color 0.15s;
+    }
+    .wh-form-group input:focus { border-color: var(--red); }
+
+    /* Table */
+    .wh-table-wrap {
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+    }
+
+    .wh-tbl {
+        width: 100%;
+        border-collapse: collapse;
+        min-width: 500px;
+    }
+
+    .wh-tbl thead th {
+        background: var(--red);
+        color: white;
+        padding: 11px 14px;
+        font-size: 11px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+        text-align: left;
+        white-space: nowrap;
+    }
+
+    .wh-tbl tbody td {
+        padding: 11px 14px;
+        border-bottom: 1px solid var(--border);
+        font-size: 13px;
+        color: var(--text);
+        vertical-align: middle;
+    }
+
+    .wh-tbl tbody tr:last-child td { border-bottom: none; }
+    .wh-tbl tbody tr.latest td { background: #fff5f5; }
+
+    .mono { font-family: 'DM Mono', monospace; font-size: 12px; }
+    .val-masuk  { color: #16a34a; font-weight: 700; }
+    .val-keluar { color: var(--red); font-weight: 700; }
+    .val-ok     { color: #16a34a; font-weight: 700; }
+    .val-warn   { color: #ca8a04; font-weight: 700; }
+    .val-danger { color: var(--red); font-weight: 700; }
+
+    .wh-empty-td {
+        text-align: center;
+        padding: 40px 20px !important;
+        color: var(--text-light);
+        font-size: 13px;
+    }
+
+    .terbaru-badge {
+        display: inline-block;
+        margin-left: 6px;
+        font-size: 9px;
+        background: var(--red);
+        color: white;
+        padding: 1px 6px;
+        border-radius: 99px;
+        vertical-align: middle;
+    }
+
+    @media (max-width: 640px) {
+        .wh-form-row { flex-direction: column; }
+        .wh-form-row > * + * { margin-left: 0; }
+        .wh-form-group { width: 100%; }
+        .wh-grid { grid-template-columns: 1fr; }
+    }
+
+    /* Fallback jarak flex utk kartu modal daftar barang (gap tidak didukung Chrome flex < 84).
+       Discoping ke #daftarBarangModal supaya tidak mempengaruhi .wh-card lain yang bukan flex. */
+    #daftarBarangModal .wh-card > * + * { margin-top: 16px; }
+
+    /* ── TABS (pola sama dengan .kmo-tabs di kelola-order.html) ── */
+    .wh-tabs {
+        display: flex;
+        margin-bottom: 20px;
+        border-bottom: 1.5px solid var(--border);
+    }
+    .wh-tabs > * + * { margin-left: 8px; } /* fallback utk flex gap (Chrome lama) */
+
+    .wh-tab-btn {
+        padding: 10px 18px;
+        border: none;
+        background: none;
+        font-family: 'Nunito', sans-serif;
+        font-weight: 700;
+        font-size: 13px;
+        color: var(--text-muted);
+        cursor: pointer;
+        border-bottom: 3px solid transparent;
+        transition: color var(--ease), border-color var(--ease);
+    }
+
+    .wh-tab-btn.active {
+        color: var(--red);
+        border-bottom-color: var(--red);
+    }
+
+    .wh-panel { display: none; }
+    .wh-panel.active { display: block; }
+
+    </style>
+  <script src="config.js?v=20261206"></script>
+</head>
+<body>
+
+<!-- ── SIDEBAR ── -->
+<aside class="sidebar" id="sidebar">
+    <div class="sidebar-brand" onclick="toggleSidebar()">
+        <div class="sidebar-logo">
+            <img src="Assets/3.png" alt="Hoki">
+        </div>
+        <div class="sidebar-brand-text">
+            <div class="sidebar-brand-name">Hoki Dimsum <span class="app-ver">V4.1</span></div>
+            <div class="sidebar-brand-sub">POS System <span class="app-ver-lower">v4.1</span></div>
+        </div>
+    </div>
+    <button class="sidebar-toggle" onclick="toggleSidebar()">‹</button>
+    <nav class="sidebar-nav" id="sidebarNav"></nav>
+    <div class="sidebar-user">
+        <div class="user-card">
+            <div class="user-avatar" id="userAvatarInitial">?</div>
+            <div class="user-info">
+                <div class="user-name" id="sidebarUserName">Loading...</div>
+                <div class="user-role" id="sidebarUserRole">—</div>
+            </div>
+            <button class="btn-logout-icon" onclick="logout()" title="Logout">🚪</button>
+        </div>
+    </div>
+</aside>
+
+<!-- ── MAIN CONTENT ── -->
+<div class="main-content" id="mainContent">
+
+    <header class="top-header">
+        <div class="header-left">
+            <div class="header-page-title">📊 Monitoring Stok</div>
+        </div>
+        <div class="header-right">
+            <div class="clock-pill">
+                <div id="realtimeClock">00:00:00</div>
+                <div id="realtimeDate">...</div>
+            </div>
+        </div>
+    </header>
+
+    <div class="page-body">
+
+        <div class="wh-card">
+            <div class="wh-card-title">📊 Monitoring Stok <span style="font-weight:600;font-size:11px;color:var(--text-muted);">· hanya lihat (tidak bisa ubah)</span></div>
+            <div id="monLokasiPicker" style="margin-bottom:8px;"></div>
+            <div id="monInfo" style="font-size:11px;color:var(--text-muted);margin:6px 0 12px;"></div>
+            <div class="wh-grid" id="monGrid">
+                <div style="grid-column:1/-1;text-align:center;padding:20px;color:var(--text-muted);">⏳ Memuat...</div>
+            </div>
+        </div>
+
+        <div class="wh-card" id="monJejakCard" style="display:none;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+                <div class="wh-card-title" id="monJejakTitle" style="margin-bottom:0;">📋 Riwayat</div>
+                <button class="btn-close-x" onclick="tutupJejak()" title="Tutup">&times;</button>
+            </div>
+            <div class="wh-table-wrap">
+                <table class="wh-tbl">
+                    <thead><tr><th>Waktu</th><th>Keterangan</th><th>Masuk</th><th>Keluar</th><th>Saldo</th></tr></thead>
+                    <tbody id="monJejakBody"><tr><td class="wh-empty-td" colspan="5">Memuat...</td></tr></tbody>
+                </table>
+            </div>
+        </div>
+
+    </div>
+</div>
+
+<!-- BOTTOM NAV -->
+<nav class="bottom-nav">
+    <button class="bn-item" onclick="location.href='dashboard.html'"><span class="bn-icon">🛒</span><span class="bn-label">Kasir</span></button>
+    <button class="bn-item" onclick="location.href='history.html'"><span class="bn-icon">📄</span><span class="bn-label">History</span></button>
+    <button class="bn-item" onclick="location.href='stok.html'"><span class="bn-icon">📦</span><span class="bn-label">Stok</span></button>
+    <button class="bn-item" onclick="location.href='laporan_staff.html'"><span class="bn-icon">🚀</span><span class="bn-label">Laporan</span></button>
+    <button class="bn-item active" onclick="openSheet('moreSheet')"><span class="bn-icon">☰</span><span class="bn-label">Lainnya</span></button>
+</nav>
+
+<!-- MORE SHEET -->
+<div class="sheet-overlay" id="moreSheet" onclick="closeSheetOutside(event,'moreSheet')">
+    <div class="bottom-sheet" onclick="event.stopPropagation()">
+        <div class="sheet-handle"></div>
+        <p style="font-size:11px;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:14px;">Menu Lainnya</p>
+        <div class="more-grid" id="moreGrid"></div>
+    </div>
+</div>
+
+<script>
+const currentUser = JSON.parse(localStorage.getItem('currentUser')) || {};
+if (!currentUser.user) window.location.href = 'index.html';
+
+/* ── SIDEBAR ── */
+function toggleSidebar() {
+    const sb = document.getElementById('sidebar');
+    const mc = document.getElementById('mainContent');
+    sb.classList.toggle('collapsed');
+    mc.classList.toggle('expanded');
+    localStorage.setItem('sidebarState', sb.classList.contains('collapsed') ? 'small' : 'large');
+}
+
+function buildSidebar() {
+    if (localStorage.getItem('sidebarState') === 'small') {
+        document.getElementById('sidebar').classList.add('collapsed');
+        document.getElementById('mainContent').classList.add('expanded');
+    }
+    const role = currentUser.role;
+    const cur  = window.location.pathname.split('/').pop() || 'dashboard.html';
+    const navItem = (icon, label, link) => {
+        const active = cur === link ? 'active' : '';
+        return `<button class="nav-item ${active}" onclick="location.href='${link}'">
+            <span class="nav-icon">${icon}</span>
+            <span class="nav-label">${label}</span>
+        </button>`;
+    };
+    const navItemExternal = (icon, label, url) => {
+        return `<button class="nav-item" onclick="window.open('${url}', '_blank')">
+            <span class="nav-icon">${icon}</span>
+            <span class="nav-label">${label}</span>
+        </button>`;
+    };
+    const PAGES_FRONTLINE = ['dashboard.html','history.html','stok.html','restock.html','monitoring_stok.html','laporan_staff.html','performa.html','edukasi.html'];
+    const PAGES_MGMT      = ['rekap.html','produk.html'];
+    const PAGES_EXEC      = ['laporan.html','statistik.html','promo.html','bahan_baku.html','hpp_produk.html','belanja.html','warehouse.html','salary_staff.html','customer_hoki.html','pelamar_kerja.html'];
+    const PAGES_VIP       = ['user.html','login_history.html','manajemen_penilaian.html'];
+    const PAGES_INVESTOR  = ['investor_omset.html','investor_profit.html'];
+    const inGroup = pages => pages.includes(cur);
+    const getOpen = (id) => {
+        const s = localStorage.getItem('navGroup_' + id);
+        return s !== null ? s === '1' : true;
+    };
+    const GROUP_ICONS = { frontline:'🛒', management:'📊', executive:'📋', vip:'👑', investor:'🤝' };
+    const navGroup = (id, label, items, pages) => {
+        const open      = getOpen(id);
+        const hasActive = inGroup(pages);
+        const icon      = GROUP_ICONS[id] || '📁';
+        return `<div class="nav-group-wrap">
+            <button class="nav-group-label${hasActive ? ' has-active' : ''}" onclick="toggleNavGroup('${id}')">
+                <span class="nav-group-icon">${icon}</span>
+                <span class="nav-group-text">${label}</span>
+                <span class="nav-group-ti">${open ? '−' : '+'}</span>
+            </button>
+            <div class="nav-group-items" id="navg-${id}"${open ? '' : ' style="display:none"'}>
+                ${items}
+            </div>
+        </div>`;
+    };
+
+    let frontline = navItem('🛒','Kasir','dashboard.html')
+        + navItem('📄','History Transaksi','history.html')
+        + navItem('📦','Stok Harian','stok.html')
+        + (HOKI_SUB_GUDANG ? navItem('🚚','Restock Barang','restock.html') : '')
+        + navItem('📊','Monitoring Stok','monitoring_stok.html')
+        + navItem('🚀','Laporan Penjualan','laporan_staff.html')
+        + navItem('🏆','Performa','performa.html');
+    let edukasiItem = navItem('📚','Edukasi & SOP','edukasi.html');
+    frontline += edukasiItem;
+    let h = '';
+    if (role !== 'Investor') {
+        h += navGroup('frontline', 'Frontline', frontline, PAGES_FRONTLINE);
+    }
+
+    if (['Senior Staff','SPV','Owner','VIP'].includes(role)) {
+        let mgmt = navItem('🗓️','Rekapan Penjualan','rekap.html')
+            + navItem('🍱','Master Produk','produk.html');
+        h += navGroup('management', 'Management', mgmt, PAGES_MGMT);
+    }
+    if (['Owner','VIP'].includes(role)) {
+        let exec = navItem('📊','Keuangan Global','laporan.html')
+            + navItem('📈','Statistik & Analitik','statistik.html')
+            + navItem('🏷️','Promo','promo.html')
+            + navItem('🧂','Bahan Baku','bahan_baku.html')
+            + navItem('🗃️','HPP Produk','hpp_produk.html')
+            + navItem('🏭','Warehouse','warehouse.html')
+            + navItem('📝','Belanja','belanja.html')
+            + navItem('💵','Salary Staff','salary_staff.html')
+            + navItem('👨‍👩‍👦','Customer Hoki','customer_hoki.html')
+            + navItem('📋','Data Pelamar Kerja','pelamar_kerja.html');
+        if (['kurniarp','hanazaf'].includes((currentUser.user || '').toLowerCase())) {
+            exec += navItemExternal('🏢','PT Marajo Barokah', `https://marajo.pos-hokidimsum.com/sso.php?u=${encodeURIComponent(currentUser.user)}&t=${encodeURIComponent(localStorage.getItem('sessionToken') || '')}`);
+        }
+        h += navGroup('executive', 'Executive', exec, PAGES_EXEC);
+    }
+    if (['Owner','VIP','Investor'].includes(role)) {
+        let inv = navItem('💹','Omset Cabang','investor_omset.html')
+            + navItem('💰','Profit Sharing','investor_profit.html');
+        h += navGroup('investor', 'Area Investor', inv, PAGES_INVESTOR);
+    }
+    if (role === 'VIP') {
+        let vip = navItem('⚙️','Manajemen User','user.html')
+            + navItem('🔑','History Login','login_history.html')
+            + navItem('📝','Manajemen Penilaian','manajemen_penilaian.html')
+            + navItemExternal('🍱','Menu Order','https://order.pos-hokidimsum.com/admin/dashboard.php');
+        h += navGroup('vip', 'VIP Access', vip, PAGES_VIP);
+    }
+    document.getElementById('sidebarNav').innerHTML = h;
+    const name = currentUser.fullName || currentUser.user || '?';
+    document.getElementById('userAvatarInitial').innerText = name.charAt(0).toUpperCase();
+    document.getElementById('sidebarUserName').innerText   = name;
+    document.getElementById('sidebarUserRole').innerText   = currentUser.role || '—';
+}
+
+function toggleNavGroup(id) {
+    const items = document.getElementById('navg-' + id);
+    const btn   = items.previousElementSibling;
+    const ti    = btn.querySelector('.nav-group-ti');
+    const open  = items.style.display !== 'none';
+    items.style.display = open ? 'none' : '';
+    if (ti) ti.textContent = open ? '+' : '−';
+    localStorage.setItem('navGroup_' + id, open ? '0' : '1');
+}
+
+/* ── CLOCK ── */
+function updateClock() {
+    const now = new Date();
+    document.getElementById('realtimeClock').innerText = now.toLocaleTimeString('id-ID');
+    document.getElementById('realtimeDate').innerText  = now.toLocaleDateString('id-ID',{weekday:'short',year:'numeric',month:'short',day:'numeric'});
+}
+setInterval(updateClock, 1000);
+
+/* ── MORE MENU ── */
+function buildMoreMenu() {
+    const role = currentUser.role;
+    const items = [{icon:'📊',label:'Monitoring Stok',link:'monitoring_stok.html'}].concat(HOKI_SUB_GUDANG ? [{icon:'🚚',label:'Restock',link:'restock.html'}] : []);
+    items.push({icon:'📚',label:'Edukasi & SOP',link:'edukasi.html'});
+    items.push({icon:'🏆',label:'Performa',link:'performa.html'});
+    if (['Senior Staff','SPV','Owner','VIP'].includes(role)) {
+        items.push({icon:'🍱',label:'Produk',link:'produk.html'});
+        items.push({icon:'📈',label:'Rekapan',link:'rekap.html'});
+    }
+    if (['Owner','VIP'].includes(role)) {
+        items.push({icon:'🏷️',label:'Promo',link:'promo.html'});
+        items.push({icon:'🧂',label:'Bahan Baku',link:'bahan_baku.html'});
+        items.push({icon:'🗃️',label:'HPP Produk',link:'hpp_produk.html'});
+        items.push({icon:'🏭',label:'Warehouse',link:'warehouse.html'});
+        items.push({icon:'📝',label:'Belanja',link:'belanja.html'});
+        items.push({icon:'💵',label:'Salary Staff',link:'salary_staff.html'});
+        items.push({icon:'📊',label:'Keuangan',link:'laporan.html'});
+        items.push({icon:'📈',label:'Statistik & Analitik',link:'statistik.html'});
+        items.push({icon:'👨‍👩‍👦',label:'Customer Hoki',link:'customer_hoki.html'});
+        items.push({icon:'📋',label:'Data Pelamar Kerja',link:'pelamar_kerja.html'});
+    }
+    if (['Owner','VIP','Investor'].includes(role)) {
+        items.push({icon:'💹',label:'Omset Cabang',link:'investor_omset.html'});
+        items.push({icon:'💰',label:'Profit Sharing',link:'investor_profit.html'});
+    }
+    if (role === 'VIP') {
+        items.push({icon:'⚙️',label:'Users',link:'user.html'});
+        items.push({icon:'🔑',label:'Login Log',link:'login_history.html'});
+        items.push({icon:'📝',label:'Manajemen Penilaian',link:'manajemen_penilaian.html'});
+        items.push({icon:'🍱',label:'Menu Order',link:'#',action:"window.open('https://order.pos-hokidimsum.com/admin/dashboard.php','_blank')"});
+    }
+    if (['kurniarp','hanazaf'].includes((currentUser.user || '').toLowerCase())) {
+        items.push({icon:'🏢',label:'PT Marajo Barokah',link:'#',action:'bukaMarajo()'});
+    }
+    items.push({icon:'🚪',label:'Logout',link:'#',action:'logout()'});
+    document.getElementById('moreGrid').innerHTML = items.map(i =>
+        `<button class="more-btn" onclick="${i.action||`location.href='${i.link}'`}">
+            <span class="more-btn-icon">${i.icon}</span>
+            <span class="more-btn-label">${i.label}</span>
+        </button>`).join('');
+}
+
+function openSheet(id) { if(id==='moreSheet') buildMoreMenu(); document.getElementById(id).classList.add('open'); }
+function closeSheetOutside(e,id) { if(e.target===document.getElementById(id)) document.getElementById(id).classList.remove('open'); }
+
+/* ─────────────────────────────────────────────
+   MONITORING STOK (hanya lihat)
+   - Cabang: hanya stok cabangnya sendiri
+   - Sub-gudang: stok sub-gudang + semua cabang di bawahnya
+   - VIP / Owner: semua lokasi
+───────────────────────────────────────────── */
+// Data Bahan Baku (warehouse_ledger) selama ini milik sub-gudang Pekapuran (lihat Warehouse > Sub-Gudang)
+const SUB_GUDANG_LEGACY = 'pekapuran';
+let semuaLokasi = [];
+let lokasiBisa = [];
+let lokasiAktif = null;
+let itemAktif = null;
+
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function sisaClass(sisa) { if (sisa < 0) return 'danger'; if (sisa < 10) return 'warn'; return 'ok'; }
+function fmt(n) { return Number(n).toLocaleString('id-ID'); }
+
+async function initMonitoring() {
+    try {
+        const res = await fetch(`${API_BASE}?action=get_cabang`);
+        const d = await res.json();
+        semuaLokasi = Array.isArray(d) ? d : [];
+    } catch (e) { semuaLokasi = []; }
+
+    const nama = localStorage.getItem('cabangHoki') || '';
+    const role = currentUser.role;
+    const saya = semuaLokasi.find(c => c.nama_cabang === nama);
+
+    if (role === 'VIP' || role === 'Owner') {
+        const subs = semuaLokasi.filter(c => c.tipe === 'sub_gudang');
+        const cabs = semuaLokasi.filter(c => c.tipe !== 'sub_gudang');
+        lokasiBisa = subs.concat(cabs);
+    } else if (saya && saya.tipe === 'sub_gudang') {
+        lokasiBisa = [saya].concat(semuaLokasi.filter(c => c.tipe !== 'sub_gudang' && String(c.induk_id) === String(saya.id)));
+    } else if (saya) {
+        lokasiBisa = [saya];
+    } else {
+        lokasiBisa = [];
+    }
+
+    if (!lokasiBisa.length) {
+        document.getElementById('monGrid').innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:20px;color:var(--text-muted);">Lokasi login tidak dikenali, tidak ada stok yang bisa ditampilkan.</div>';
+        return;
+    }
+    lokasiAktif = lokasiBisa[0].id;
+    renderLokasi();
+}
+
+function pilihLokasi(id) {
+    lokasiAktif = id;
+    tutupJejak();
+    renderLokasi();
+}
+
+function renderLokasi() {
+    const picker = document.getElementById('monLokasiPicker');
+    if (lokasiBisa.length > 1) {
+        picker.innerHTML = lokasiBisa.map(c => {
+            const aktif = String(c.id) === String(lokasiAktif);
+            const ikon = c.tipe === 'sub_gudang' ? '🏭' : '🏪';
+            return `<button onclick="pilihLokasi(${c.id})" style="margin:0 8px 6px 0;padding:6px 14px;border-radius:20px;font-size:12px;font-weight:700;cursor:pointer;border:1.5px solid ${aktif ? 'var(--red)' : 'var(--border)'};background:${aktif ? 'var(--red)' : 'var(--surface)'};color:${aktif ? '#fff' : 'var(--text)'};">${ikon} ${esc(c.nama_cabang)}</button>`;
+        }).join('');
+    } else {
+        picker.innerHTML = `<div style="font-weight:700;color:var(--text);">${lokasiBisa[0].tipe === 'sub_gudang' ? '🏭' : '🏪'} ${esc(lokasiBisa[0].nama_cabang)}</div>`;
+    }
+    const lok = lokasiBisa.find(c => String(c.id) === String(lokasiAktif));
+    if (lok.tipe === 'sub_gudang') muatStokSubGudang(lok); else muatStokCabang(lok);
+}
+
+function kartuStok(nama, stok, satuan, aktif, attrs) {
+    const unit = satuan ? ' ' + satuan : '';
+    return `<div class="wh-item-card ${aktif ? 'active' : ''}" style="cursor:pointer;" ${attrs}>
+        <h4 class="wh-item-card-name">${esc(nama)}</h4>
+        <p class="wh-item-card-stock ${sisaClass(stok)}">Stok: <span>${fmt(stok)}${unit}</span></p>
+    </div>`;
+}
+
+async function muatStokSubGudang(lok) {
+    const grid = document.getElementById('monGrid');
+    const info = document.getElementById('monInfo');
+    grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:20px;color:var(--text-muted);">⏳ Memuat...</div>';
+    if ((lok.nama_cabang || '').toLowerCase() !== SUB_GUDANG_LEGACY) {
+        info.textContent = '';
+        grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:20px;color:var(--text-muted);">Sub-gudang ini belum punya pencatatan stok sendiri.</div>';
+        return;
+    }
+    info.textContent = 'Stok sub-gudang (bahan baku otomatis). Klik barang untuk melihat riwayat.';
+    try {
+        const [r1, r2] = await Promise.all([
+            fetch(`${API_BASE}?action=get_audit_items_master`),
+            fetch(`${API_BASE}?action=get_warehouse_stok_semua`)
+        ]);
+        const list = await r1.json();
+        let stokMap = await r2.json();
+        if (!stokMap || typeof stokMap !== 'object' || Array.isArray(stokMap)) stokMap = {};
+        if (!Array.isArray(list) || !list.length) {
+            grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:20px;color:var(--text-muted);">Belum ada item audit stok harian.</div>';
+            return;
+        }
+        grid.innerHTML = list.map(p => kartuStok(p.nama, parseFloat(stokMap[p.key]) || 0, p.satuan, String(itemAktif) === String(p.bahan_id),
+            `data-tipe="sub" data-bid="${p.bahan_id}" data-nama="${esc(p.nama)}" onclick="bukaJejak(this)"`)).join('');
+    } catch (e) {
+        grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:20px;color:var(--red);">⚠️ Gagal memuat stok.</div>';
+    }
+}
+
+async function muatStokCabang(lok) {
+    const grid = document.getElementById('monGrid');
+    const info = document.getElementById('monInfo');
+    grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:20px;color:var(--text-muted);">⏳ Memuat...</div>';
+    try {
+        const res = await fetch(`${API_BASE}?action=get_stok_cabang&cabang=${encodeURIComponent(lok.nama_cabang)}`);
+        const d = await res.json();
+        info.textContent = d.tgl_laporan
+            ? `Stok = sisa laporan penjualan ${d.tgl_laporan} + stok yang diambil sesudahnya. Dimsum tidak ditampilkan (kembali ke sub-gudang tiap tutup). Klik barang untuk melihat riwayat.`
+            : 'Belum ada laporan penjualan untuk cabang ini, jadi yang tampil hanya stok yang sudah diambil. Dimsum tidak ditampilkan.';
+        if (!d.items || !d.items.length) {
+            grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:20px;color:var(--text-muted);">Belum ada item audit stok harian.</div>';
+            return;
+        }
+        grid.innerHTML = d.items.map(p => kartuStok(p.nama, parseFloat(p.stok) || 0, p.satuan, String(itemAktif) === String(p.bahan_id),
+            `data-tipe="cab" data-bid="${p.bahan_id}" data-nama="${esc(p.nama)}" onclick="bukaJejak(this)"`)).join('');
+    } catch (e) {
+        grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:20px;color:var(--red);">⚠️ Gagal memuat stok.</div>';
+    }
+}
+
+function tutupJejak() {
+    itemAktif = null;
+    document.getElementById('monJejakCard').style.display = 'none';
+    document.querySelectorAll('#monGrid .wh-item-card').forEach(c => c.classList.remove('active'));
+}
+
+async function bukaJejak(el) {
+    const bid = el.dataset.bid, tipe = el.dataset.tipe, nama = el.dataset.nama;
+    const lok = lokasiBisa.find(c => String(c.id) === String(lokasiAktif));
+    itemAktif = bid;
+    document.querySelectorAll('#monGrid .wh-item-card').forEach(c => c.classList.toggle('active', String(c.dataset.bid) === String(bid)));
+    const card = document.getElementById('monJejakCard');
+    card.style.display = '';
+    document.getElementById('monJejakTitle').textContent = `📋 Riwayat ${nama} — ${lok.nama_cabang}`;
+    const tb = document.getElementById('monJejakBody');
+    tb.innerHTML = '<tr><td class="wh-empty-td" colspan="5">Memuat...</td></tr>';
+    card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    try {
+        let rows;
+        if (tipe === 'sub') {
+            const res = await fetch(`${API_BASE}?action=get_warehouse_ledger&bahan_id=${encodeURIComponent(bid)}`);
+            const d = await res.json();
+            rows = (Array.isArray(d) ? d : []).map(r => ({ waktu: r.tgl, ket: r.catatan, masuk: r.masuk, keluar: r.keluar, saldo: r.sisa }));
+        } else {
+            const res = await fetch(`${API_BASE}?action=get_jejak_stok_cabang&cabang=${encodeURIComponent(lok.nama_cabang)}&bahan_id=${encodeURIComponent(bid)}`);
+            const d = await res.json();
+            rows = (Array.isArray(d) ? d : []).map(r => ({ waktu: (r.waktu || '').slice(0, 16).replace('T', ' '), ket: r.ket + (r.petugas ? ' · ' + r.petugas : ''), masuk: r.masuk, keluar: r.keluar, saldo: r.saldo }));
+        }
+        if (!rows.length) { tb.innerHTML = '<tr><td class="wh-empty-td" colspan="5">Belum ada riwayat.</td></tr>'; return; }
+        tb.innerHTML = rows.slice(0, 200).map(r => `<tr>
+            <td style="white-space:nowrap;font-size:11px;">${esc(r.waktu)}</td>
+            <td style="font-size:12px;">${esc(r.ket)}</td>
+            <td style="color:#2e7d32;font-weight:700;">${r.masuk > 0 ? '+' + fmt(r.masuk) : ''}</td>
+            <td style="color:var(--red);font-weight:700;">${r.keluar > 0 ? '−' + fmt(r.keluar) : ''}</td>
+            <td><b>${fmt(r.saldo)}</b></td></tr>`).join('');
+    } catch (e) {
+        tb.innerHTML = '<tr><td class="wh-empty-td" colspan="5">⚠️ Gagal memuat riwayat.</td></tr>';
+    }
+}
+
+window.onload = () => {
+    buildSidebar();
+    updateClock();
+    initMonitoring();
+};
+</script>
+
+<script src="session.js"></script>
+<script src="toast.js"></script>
+</body>
+</html>
