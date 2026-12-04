@@ -4,13 +4,17 @@
 
 const API_BASE = 'api.php';
 
-// ── Lokasi login: menu Restock Barang hanya utk akun yang login di SUB-GUDANG ──
+// ── Menu Restock Barang: akun yang login di SUB-GUDANG, serta VIP & Owner ──
 // Tipe lokasi disimpan di localStorage ('cabangTipe') dan disegarkan dari get_cabang tiap halaman
 // dibuka. Sebelum data tersimpan, fallback ke nama (sub-gudang yang ada saat ini: Pekapuran).
 var HOKI_SUB_GUDANG = (function () {
     try {
         var tipe = localStorage.getItem('cabangTipe');
         if (!tipe) tipe = (localStorage.getItem('cabangHoki') || '').toLowerCase() === 'pekapuran' ? 'sub_gudang' : 'cabang';
+        // VIP & Owner selalu boleh akses Restock, di lokasi mana pun mereka login
+        var role = '';
+        try { role = (JSON.parse(localStorage.getItem('currentUser') || '{}').role) || ''; } catch (e2) {}
+        if (role === 'VIP' || role === 'Owner') return true;
         return tipe === 'sub_gudang';
     } catch (e) { return false; }
 })();
@@ -25,7 +29,7 @@ var HOKI_SUB_GUDANG = (function () {
             var tipeBaru = (row && row.tipe === 'sub_gudang') ? 'sub_gudang' : 'cabang';
             localStorage.setItem('cabangTipe', tipeBaru);
             // Tipe berubah dibanding yang dipakai halaman ini -> muat ulang sekali agar menu menyesuaikan
-            if ((tipeBaru === 'sub_gudang') !== HOKI_SUB_GUDANG) location.reload();
+            if (!HOKI_SUB_GUDANG && tipeBaru === 'sub_gudang') location.reload();
         }).catch(function () {});
     } catch (e) {}
 })();
