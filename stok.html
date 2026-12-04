@@ -995,10 +995,22 @@ async function tambahMasterItem() {
     renderMaster();
 }
 
+async function hubungkanMaster(id, bahanId) {
+    await fetch(`${API_BASE}?action=set_master_bahan`, {
+        method: 'POST',
+        body:   JSON.stringify({ id, bahan_id: parseInt(bahanId) || 0 })
+    });
+    toast.success('Hubungan barang diperbarui!');
+}
+
 async function renderMaster() {
     try {
-        const res    = await fetch(`${API_BASE}?action=get_master_stok`);
+        const [res, resBahan] = await Promise.all([
+            fetch(`${API_BASE}?action=get_master_stok`),
+            fetch(`${API_BASE}?action=get_audit_items_master`)
+        ]);
         const master = await res.json();
+        const bahanAudit = await resBahan.json().catch(() => []);
         const list     = document.getElementById('listMasterItem');
         const dropdown = document.getElementById('dropdownBarang');
 
@@ -1007,8 +1019,11 @@ async function renderMaster() {
 
         master.forEach((m, i) => {
             const nama = m.nama_item || m.nama || '';
-            list.innerHTML += `<div class="master-row">
+            const optBahan = '<option value="0">— tidak dihubungkan —</option>' + (Array.isArray(bahanAudit) ? bahanAudit : [])
+                .map(b => `<option value="${b.bahan_id}" ${String(m.bahan_id) === String(b.bahan_id) ? 'selected' : ''}>${b.nama}</option>`).join('');
+            list.innerHTML += `<div class="master-row" style="flex-wrap:wrap;">
                 <span>${nama}</span>
+                <select onchange="hubungkanMaster(${m.id}, this.value)" title="Hubungkan ke Bahan Baku (audit stok harian) agar masuk ke Awal Laporan Penjualan" style="font-size:11px;padding:3px;max-width:48%;margin-left:auto;margin-right:8px;">${optBahan}</select>
                 <span class="master-row-del" onclick="hapusMaster(${m.id})">×</span>
             </div>`;
             const active = i === 0 ? 'active' : '';

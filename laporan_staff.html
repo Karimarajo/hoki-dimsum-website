@@ -809,10 +809,11 @@ async function fetchLaporanData() {
     const tglDipilih = document.getElementById('filterTanggal').value;
     try {
         // 1. Tarik data secara paralel: Master HPP, History Transaksi, dan History Stok (utk prefill "awal")
-        const [resHpp, resTrx, resStok] = await Promise.all([
+        const [resHpp, resTrx, resStok, resMaster] = await Promise.all([
             fetch(`${API_BASE}?action=get_hpp_produk`),
             fetch(`${API_BASE}?action=get_history&tgl_mulai=${tglDipilih}&tgl_selesai=${tglDipilih}`),
-            fetch(`${API_BASE}?action=get_laporan_stok&role=${currentUser.role}&cabang=${encodeURIComponent(currentUser.cabang || cabangAktif)}`)
+            fetch(`${API_BASE}?action=get_laporan_stok&role=${currentUser.role}&cabang=${encodeURIComponent(currentUser.cabang || cabangAktif)}`),
+            fetch(`${API_BASE}?action=get_master_stok`)
         ]);
 
         // 2b. Sisa semalam (laporan penjualan terakhir sebelum tanggal ini) - hanya utk CABANG biasa.
@@ -833,6 +834,13 @@ async function fetchLaporanData() {
         const masterHpp = await resHpp.json();
         const transactions = await resTrx.json();
         const stokHistory = await resStok.json();
+        // Peta nama barang Stok Harian -> bahan_id (hubungan diatur di Stok Harian > Kelola Master Barang)
+        const masterBahanMap = {};
+        try {
+            (await resMaster.json()).forEach(m => {
+                if (m.bahan_id) masterBahanMap[(m.nama_item || '').toLowerCase().trim()] = parseInt(m.bahan_id);
+            });
+        } catch (_) {}
 
         // 2. Inisialisasi Omset
         omzetPerMetode = { CASH: 0, QRIS: 0, QR_ONLINE: 0, GF: 0, GB: 0, SF: 0, PG: 0, RM: 0 };
@@ -849,7 +857,11 @@ async function fetchLaporanData() {
             try { itemsAmbil = JSON.parse(h.items_json || '[]'); } catch (_) { itemsAmbil = []; }
             itemsAmbil.forEach(ia => {
                 const namaAmbil = (ia.item || '').toLowerCase().trim();
-                const aIdx = auditItems.findIndex(audit => (audit.matchNama || audit.nama).toLowerCase().trim() === namaAmbil);
+                // Cocokkan lewat bahan_id (hubungan master) bila ada; fallback ke nama yang sama persis
+                const bidAmbil = masterBahanMap[namaAmbil] || 0;
+                const aIdx = auditItems.findIndex(audit => bidAmbil
+                    ? audit.bahanId === bidAmbil
+                    : (audit.matchNama || audit.nama).toLowerCase().trim() === namaAmbil);
                 if (aIdx > -1) {
                     auditItems[aIdx].awal += parseFloat(ia.qty) || 0;
                 }

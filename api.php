@@ -368,6 +368,14 @@ $conn->query("CREATE TABLE IF NOT EXISTS stok_master (
     id INT AUTO_INCREMENT PRIMARY KEY,
     nama_item VARCHAR(150) UNIQUE
 )");
+// Hubungan barang Stok Harian -> Bahan Baku (nama di keduanya sering beda, mis. "Alu Tray Mentai + Tutup"
+// vs "Alu Tray AX-350"). Dipakai Laporan Penjualan utk menambah stok yang diambil ke kolom Awal.
+$chkMasterBahan = $conn->query("SHOW COLUMNS FROM stok_master LIKE 'bahan_id'");
+if ($chkMasterBahan && $chkMasterBahan->num_rows === 0) {
+    $conn->query("ALTER TABLE stok_master ADD COLUMN bahan_id INT NULL DEFAULT NULL");
+    // Sekali saja: hubungkan otomatis yang namanya sama persis (tanpa beda huruf besar/kecil)
+    $conn->query("UPDATE stok_master m INNER JOIN bahan_baku b ON LOWER(TRIM(b.nama)) = LOWER(TRIM(m.nama_item)) SET m.bahan_id = b.id");
+}
 $conn->query("CREATE TABLE IF NOT EXISTS stok_history (
     id INT AUTO_INCREMENT PRIMARY KEY,
     waktu TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -1621,6 +1629,15 @@ switch ($action) {
     case 'save_master_stok':
         $nama = $conn->real_escape_string($input['nama'] ?? '');
         $conn->query("INSERT IGNORE INTO stok_master (nama_item) VALUES ('$nama')");
+        echo json_encode(["status"=>"success"]);
+        break;
+
+    // Hubungkan / lepas barang Stok Harian dari Bahan Baku (bahan_id 0 = lepas)
+    case 'set_master_bahan':
+        $mid = (int)($input['id'] ?? 0);
+        $bid = (int)($input['bahan_id'] ?? 0);
+        $bidSql = $bid > 0 ? $bid : 'NULL';
+        $conn->query("UPDATE stok_master SET bahan_id=$bidSql WHERE id=$mid");
         echo json_encode(["status"=>"success"]);
         break;
 
