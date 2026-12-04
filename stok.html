@@ -1602,9 +1602,7 @@ async function isiRekomendasiSubGudang() {
                 const p = (r.tgl_terakhir || '').split('-');
                 tag.textContent = `auto dari laporan ${p.length === 3 ? p[2] + '/' + p[1] : 'terakhir'}`;
             } else {
-                tag.textContent = r.is_dimsum && r.diambil_cabang > 0
-                    ? `auto: ${r.stok_warehouse} − ${r.diambil_cabang} diambil cabang`
-                    : 'auto dari warehouse';
+                tag.textContent = 'auto dari warehouse';
             }
             row.insertBefore(tag, input);
         });

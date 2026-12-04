@@ -875,7 +875,8 @@ async function fetchLaporanData() {
         (sisaSemalam.items || []).forEach(s => {
             const idx = auditItems.findIndex(a => (s.bahanId && a.bahanId) ? a.bahanId === s.bahanId
                 : (a.matchNama || a.nama).toLowerCase().trim() === (s.nama || '').toLowerCase().trim());
-            if (idx > -1) { auditItems[idx].awal += parseFloat(s.sisa) || 0; adaSisa++; }
+            // Dimsum dikembalikan ke sub-gudang tiap tutup -> tidak ada sisa semalam di cabang
+            if (idx > -1 && !auditItems[idx].isDimsum) { auditItems[idx].awal += parseFloat(s.sisa) || 0; adaSisa++; }
         });
         const noteEl = document.getElementById('auditNote');
         if (noteEl) {
@@ -888,9 +889,8 @@ async function fetchLaporanData() {
             }
         }
 
-        // 3d. SUB-GUDANG, khusus DIMSUM: Awal TIDAK dikurangi yang diambil cabang, tapi dikurangi total Laku
-        // seluruh cabang. Absen pagi sudah dikurangi pengambilan, jadi pengambilan ditambah balik lalu
-        // dikurangi Laku semua cabang (setara: absen pagi + sisa yang dikembalikan cabang).
+        // 3d. SUB-GUDANG, khusus DIMSUM: Awal = absen pagi - total Laku seluruh cabang
+        // (pengambilan cabang tidak mengurangi; sisa dimsum cabang kembali ke sub-gudang tiap tutup).
         if (isSubGudang) {
             try {
                 const resDim = await fetch(`${API_BASE}?action=get_dimsum_subgudang&cabang=${encodeURIComponent(cabangAktif)}&tgl=${tglDipilih}`);
@@ -898,11 +898,11 @@ async function fetchLaporanData() {
                 const dimItems = dim.items || {};
                 auditItems.forEach(it => {
                     const d = it.isDimsum && it.bahanId ? dimItems[it.bahanId] : null;
-                    if (d) it.awal = it.awal + (parseFloat(d.diambil) || 0) - (parseFloat(d.laku) || 0);
+                    if (d) it.awal = it.awal - (parseFloat(d.laku) || 0);
                 });
                 const noteEl2 = document.getElementById('auditNote');
                 if (noteEl2) {
-                    noteEl2.textContent = 'Sub-gudang: Awal = angka absen pagi (sudah dikurangi stok yang diambil cabang). Dimsum: Awal = absen pagi + diambil cabang − Laku seluruh cabang.'
+                    noteEl2.textContent = 'Sub-gudang: Awal = angka absen pagi (sudah dikurangi stok yang diambil cabang). Dimsum: Awal = absen pagi − Laku seluruh cabang.'
                         + ((dim.belum_lapor || []).length ? ` Cabang belum lapor penjualan: ${dim.belum_lapor.join(', ')} (Laku mereka belum terhitung).` : '');
                 }
             } catch (_) { /* gagal: Awal dimsum tetap dari absen pagi, bisa dikoreksi manual */ }

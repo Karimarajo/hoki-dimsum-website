@@ -3418,8 +3418,8 @@ switch ($action) {
         break;
 
     // Rekomendasi isian "Input Laporan Harian" Stok Harian utk SUB-GUDANG: stok warehouse sub-gudang per
-    // barang yang sudah dihubungkan ke Bahan Baku. Dimsum dikurangi pengambilan cabang-cabangnya hari ini
-    // (non-dimsum sudah dikurangi di warehouse saat cabang menyimpan Stok Harian).
+    // barang yang sudah dihubungkan ke Bahan Baku. Barang biasa sudah dikurangi pengambilan cabang di warehouse;
+    // dimsum tidak dikurangi pengambilan (kembali tiap tutup), hanya oleh Laku.
     case 'get_rekomendasi_stok_subgudang':
         $nmSub = trim($_GET['cabang'] ?? '');
         if ($nmSub === '' || hokiTipeLokasi($conn, $nmSub) !== 'sub_gudang') { echo json_encode([]); break; }
@@ -3463,10 +3463,10 @@ switch ($action) {
             $bid = $m['bahan_id'];
             $stok = $stokW[$bid] ?? 0.0;
             $amb  = $ambil[$bid] ?? 0.0;
-            $rek  = $m['dimsum'] ? $stok - $amb : $stok;
+            $rek  = $stok; // dimsum juga TIDAK dikurangi pengambilan cabang (hanya berkurang lewat Laku di laporan penjualan)
             $dariWarehouse[$key] = true;
             $out[] = ['nama_item'=>$m['nama'], 'bahan_id'=>$bid, 'is_dimsum'=>$m['dimsum'], 'sumber'=>'warehouse',
-                      'stok_warehouse'=>$stok, 'diambil_cabang'=>$m['dimsum'] ? $amb : 0,
+                      'stok_warehouse'=>$stok, 'diambil_cabang'=>0,
                       'rekomendasi'=>max(0, (int)round($rek))];
         }
 
@@ -3492,7 +3492,7 @@ switch ($action) {
 
     // Dimsum utk laporan penjualan SUB-GUDANG pada tanggal tertentu: total yang diambil cabang-cabangnya dan
     // total Laku seluruh cabang (dari laporan penjualan mereka). Awal dimsum sub-gudang =
-    // absen pagi + diambil cabang - laku seluruh cabang (= stok pagi sebelum diambil, dikurangi yg terjual).
+    // absen pagi (stok dimsum, tidak dikurangi pengambilan) - laku seluruh cabang.
     case 'get_dimsum_subgudang':
         $nmSub = trim($_GET['cabang'] ?? '');
         $tgl   = (isset($_GET['tgl']) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $_GET['tgl'])) ? $_GET['tgl'] : date('Y-m-d');
