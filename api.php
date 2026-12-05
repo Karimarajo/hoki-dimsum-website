@@ -2053,7 +2053,17 @@ switch ($action) {
             // ke pola persis "(report_id)" seperti saat di-insert - supaya walau rid
             // suatu saat kebetulan generik, blast radius-nya maksimal cuma 1 cabang,
             // bukan seluruh tabel.
-            $stmtDelLedger = $conn->prepare("DELETE FROM warehouse_ledger WHERE cabang = ? AND catatan LIKE CONCAT('%(', ?, ')%')");
+            // Cabang biasa: bahan ber-model 'ambil' TIDAK ditulis lagi ke ledger (sudah dikurangi saat diambil).
+            // Baris lama laporan ini utk bahan tsb (data sebelum aturan ini) dibiarkan, jangan ikut terhapus.
+            $cabangBiasa = (hokiTipeLokasi($conn, trim($input['cabang'] ?? '')) === 'cabang');
+            $lindungi = '';
+            if ($cabangBiasa) {
+                $idsAmbil = [];
+                $rAmb = $conn->query("SELECT id FROM bahan_baku WHERE model_awal = 'ambil'");
+                while ($rAmb && $rowAmb = $rAmb->fetch_assoc()) { $idsAmbil[] = (int)$rowAmb['id']; }
+                if ($idsAmbil) { $lindungi = ' AND (bahan_id IS NULL OR bahan_id NOT IN (' . implode(',', $idsAmbil) . '))'; }
+            }
+            $stmtDelLedger = $conn->prepare("DELETE FROM warehouse_ledger WHERE cabang = ? AND catatan LIKE CONCAT('%(', ?, ')%')" . $lindungi);
             $stmtDelLedger->bind_param('ss', $cb, $rid);
             $stmtDelLedger->execute();
 
@@ -2062,7 +2072,6 @@ switch ($action) {
             $dilewati = [];
             // Cabang biasa: non-dimsum sudah dikurangi dari sub-gudang saat DIAMBIL (Stok Harian), jadi Laku
             // tidak dicatat lagi ke ledger sub-gudang (hindari dobel). Dimsum & sub-gudang sendiri tetap.
-            $cabangBiasa = (hokiTipeLokasi($conn, trim($input['cabang'] ?? '')) === 'cabang');
             foreach ($au_data as $item) {
                 $laku = (float)($item['laku'] ?? 0);
                 if ($laku > 0) {
