@@ -380,7 +380,7 @@
     .filter-bar > * + * { margin-left: 8px; margin-top: 8px; }
     .hs-date-group > * + * { margin-top: 4px; }
     </style>
-  <script src="config.js?v=20261206"></script>
+  <script src="config.js?v=20261207"></script>
 </head>
 <body>
 
@@ -1208,6 +1208,8 @@ function bukaDetail(rid) {
     if (!data) return;
     currentDetailID = rid;
     window.currentDetailCache = data;
+    window.tempAudit = null;
+    window.tempTotal = null;
 
     const audit = JSON.parse(data.audit_json || '[]');
     const metode = JSON.parse(data.metode_json || '{}');
@@ -1239,12 +1241,16 @@ function bukaDetail(rid) {
     document.getElementById('detTabelMetode').innerHTML = htmlM + '</tbody>';
 
     // Render Tabel Audit
-    let htmlA = '<thead><tr><th>Item</th><th>Laku</th><th>Sisa</th></tr></thead><tbody>';
-    audit.forEach(it => {
+    const bolehEditAwal = ['Owner','VIP'].includes(currentUser.role);
+    let htmlA = '<thead><tr><th>Item</th><th>Awal</th><th>Laku</th><th>Sisa</th></tr></thead><tbody>';
+    audit.forEach((it, ai) => {
         // Kompatibel data lama (it.nama sudah gabungan "Nama (Satuan)", tanpa field satuan)
         // maupun data baru (it.nama polos + it.satuan terpisah).
         const namaTampil = it.satuan ? `${it.nama} (${it.satuan})` : it.nama;
-        htmlA += `<tr><td>${namaTampil}</td><td>${it.laku}</td><td><b>${it.sisa}</b></td></tr>`;
+        const awalCell = bolehEditAwal
+            ? `<input type="number" class="edit-awal" data-i="${ai}" value="${it.awal ?? 0}" oninput="recalcAwalDetail(${ai}, this.value)" style="width:70px;border:1px solid var(--border);border-radius:4px;padding:4px;">`
+            : `${it.awal ?? '-'}`;
+        htmlA += `<tr><td>${namaTampil}</td><td>${awalCell}</td><td>${it.laku}</td><td><b id="detSisa_${ai}">${it.sisa}</b></td></tr>`;
     });
     document.getElementById('detTabelAudit').innerHTML = htmlA + '</tbody>';
 
@@ -1260,6 +1266,19 @@ function bukaDetail(rid) {
     
     document.getElementById('detGrandTotal').innerHTML = totalHTML + (currentUser.role !== 'Staff' ? saveBtn : '');
     document.getElementById('detailOverlay').style.display = 'flex';
+}
+
+// Owner/VIP: koreksi Awal di history -> Sisa dihitung ulang (Awal - Laku)
+function recalcAwalDetail(ai, val) {
+    const data = window.currentDetailCache;
+    if (!data) return;
+    window.tempAudit = window.tempAudit || JSON.parse(data.audit_json || '[]');
+    const it = window.tempAudit[ai];
+    if (!it) return;
+    it.awal = parseFloat(val) || 0;
+    it.sisa = it.awal - (parseFloat(it.laku) || 0);
+    const el = document.getElementById('detSisa_' + ai);
+    if (el) el.innerText = it.sisa;
 }
 
 function recalcDetail() {
@@ -1297,7 +1316,7 @@ async function saveEditDetail() {
         cabang: dataLama.cabang,   // Tetap gunakan cabang asli
         waktu: dataLama.waktu,     // PENTING: Kirim kembali waktu asli agar tidak berubah
         metode: mtd,
-        audit: JSON.parse(dataLama.audit_json || '[]'),
+        audit: window.tempAudit || JSON.parse(dataLama.audit_json || '[]'),
         expens: JSON.parse(dataLama.pengeluaran_json || '[]'),
         total: window.tempTotal || dataLama.grand_total
     };
@@ -1363,7 +1382,7 @@ function renderAuditTable() {
             <td>${it.nama}</td>
             <td>${it.satuan || ''}</td>
             <td>
-                <input type="number" value="${it.awal}"
+                <input type="number" value="${it.awal}" ${['Owner','VIP'].includes(currentUser.role) ? '' : 'disabled title="Terkunci (otomatis). Koreksi oleh Owner/VIP lewat History."'}
                     oninput="updateAuditAwal(${idx}, this.value)" 
                     style="width:70px; padding:5px; margin:0; font-size:12px; border:1px solid var(--border); border-radius:4px;">
             </td>

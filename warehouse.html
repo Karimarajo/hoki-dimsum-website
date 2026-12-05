@@ -266,7 +266,7 @@
     .wh-panel.active { display: block; }
 
     </style>
-  <script src="config.js?v=20261206"></script>
+  <script src="config.js?v=20261207"></script>
 </head>
 <body>
 
@@ -336,6 +336,7 @@
             <div class="wh-card">
                 <div class="wh-card-title">🏭 Sub-Gudang <span style="font-weight:600;font-size:11px;color:var(--text-muted);">· bahan baku (otomatis)</span></div>
                 <div id="subGudangPicker" style="margin-bottom:12px;"></div>
+                <div id="subGudangWarn" style="display:none; font-size:12px; color:#b71c1c; background:#ffebee; border:1.5px solid #ef9a9a; border-radius:var(--r-md); padding:12px; margin-bottom:12px;"></div>
                 <div id="subGudangNote" style="display:none; font-size:12px; color:var(--text-muted); background:var(--surface-2,#f7f7f7); border-radius:var(--r-md); padding:12px; margin-bottom:12px;"></div>
                 <div class="wh-grid" id="whGridContainer">
                     <div style="grid-column: 1/-1; text-align: center; padding: 20px; color: var(--text-muted);">⏳ Memuat bahan baku...</div>
@@ -682,6 +683,23 @@ let strukturCabang = [];
 let subGudangAktif = null;
 
 function esc(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+// Peringatan: bahan baku ber-model 'ambil'/'laku' yang belum terhubung ke barang Stok Harian
+// -> stok sub-gudang TIDAK akan terkurangi saat cabang mengambil (mudah terlewat).
+async function cekHubunganBahan() {
+    const el = document.getElementById('subGudangWarn');
+    if (!el) return;
+    try {
+        const res = await fetch(`${API_BASE}?action=get_bahan_baku`);
+        const list = await res.json();
+        const bermasalah = (Array.isArray(list) ? list : []).filter(b =>
+            parseInt(b.is_stok_harian) === 1 && (b.model_awal === 'ambil' || b.model_awal === 'laku') && !b.master_id);
+        if (!bermasalah.length) { el.style.display = 'none'; return; }
+        el.style.display = 'block';
+        el.innerHTML = '⚠️ <b>Belum terhubung ke barang Stok Harian:</b> ' + bermasalah.map(b => esc(b.nama)).join(', ') +
+            '.<br>Stok sub-gudang untuk bahan ini <b>tidak terkurangi otomatis</b>. Atur di menu Bahan Baku → kolom "Barang di Stok Harian".';
+    } catch (e) { el.style.display = 'none'; }
+}
 
 async function loadStruktur() {
     try {
@@ -1239,6 +1257,7 @@ window.onload = () => {
     buildSidebar();
     updateClock();
     loadStruktur();
+    cekHubunganBahan();
     loadProdukList();
     loadLogistikList(); // Load daftar stok logistik/gudang manual
     setInterval(() => { if (selectedSKU) loadLedger(); }, 30000);

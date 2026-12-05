@@ -534,7 +534,7 @@
     }
     .fl-box { position: relative; }
     </style>
-  <script src="config.js?v=20261206"></script>
+  <script src="config.js?v=20261207"></script>
 </head>
 <body>
 
@@ -996,6 +996,14 @@ async function tambahMasterItem() {
     renderMaster();
 }
 
+async function setMasterAuto(id, auto) {
+    await fetch(`${API_BASE}?action=set_master_auto`, {
+        method: 'POST',
+        body:   JSON.stringify({ id, auto: auto ? 1 : 0 })
+    });
+    toast.success(auto ? 'Auto: terisi otomatis & terkunci utk staff' : 'Manual: staff hitung fisik');
+}
+
 async function hubungkanMaster(id, bahanId) {
     await fetch(`${API_BASE}?action=set_master_bahan`, {
         method: 'POST',
@@ -1012,6 +1020,13 @@ async function renderMaster() {
         ]);
         const master = await res.json();
         const bahanAudit = await resBahan.json().catch(() => []);
+        masterAutoCache = {};
+        master.forEach(m => { if (parseInt(m.auto_isi) === 1) masterAutoCache[(m.nama_item || '').toLowerCase().trim()] = true; });
+        try {
+            const rc = await fetch(`${API_BASE}?action=get_cabang`);
+            const lc = await rc.json();
+            subGudangNames = (Array.isArray(lc) ? lc : []).filter(c => c.tipe === 'sub_gudang').map(c => (c.nama_cabang || '').toLowerCase());
+        } catch (e) { subGudangNames = []; }
         const list     = document.getElementById('listMasterItem');
         const dropdown = document.getElementById('dropdownBarang');
 
@@ -1024,6 +1039,7 @@ async function renderMaster() {
                 .map(b => `<option value="${b.bahan_id}" ${String(m.bahan_id) === String(b.bahan_id) ? 'selected' : ''}>${b.nama}</option>`).join('');
             list.innerHTML += `<div class="master-row" style="flex-wrap:wrap;">
                 <span>${nama}</span>
+                <label style="font-size:11px;display:flex;align-items:center;margin-right:6px;white-space:nowrap;" title="Auto: isian laporan sub-gudang terisi otomatis & terkunci utk staff. Tidak auto: staff hitung fisik (mulai dari 0)."><input type="checkbox" ${parseInt(m.auto_isi) === 1 ? 'checked' : ''} onchange="setMasterAuto(${m.id}, this.checked)" style="width:auto;margin:0 4px 0 0;"> Auto</label>
                 <select onchange="hubungkanMaster(${m.id}, this.value)" title="Hubungkan ke Bahan Baku (audit stok harian) agar masuk ke Awal Laporan Penjualan" style="font-size:11px;padding:3px;max-width:48%;margin-left:auto;margin-right:8px;">${optBahan}</select>
                 <span class="master-row-del" onclick="hapusMaster(${m.id})">×</span>
             </div>`;
@@ -1467,6 +1483,15 @@ async function hapusLaporan(id) {
 }
 
 /* ── DETAIL POP-UP ── */
+// Item "Auto" pada laporan SUB-GUDANG tidak boleh diubah staff di history (hanya Owner/VIP)
+let masterAutoCache = {};
+let subGudangNames = [];
+function itemTerkunciDiHistory(data, it) {
+    if (['Owner','VIP'].includes(currentUser.role)) return false;
+    if (!subGudangNames.includes((data.cabang || '').toLowerCase())) return false;
+    return !!masterAutoCache[(it.item || '').toLowerCase().trim()];
+}
+
 function bukaDetail(report_id) {
     const data = historyStokCloud.find(h => h.report_id === report_id);
     if (!data) return;
@@ -1489,7 +1514,7 @@ function bukaDetail(report_id) {
     document.getElementById('detListItems').innerHTML = items.map((it, i) =>
         `<div class="det-item-row">
             <span class="det-item-name">${it.item}</span>
-            <input type="number" class="det-item-qty" id="detQty_${i}" value="${it.qty}" min="0">
+            <input type="number" class="det-item-qty" id="detQty_${i}" value="${it.qty}" min="0" ${itemTerkunciDiHistory(data, it) ? 'disabled title="Terkunci (otomatis). Hanya Owner/VIP yang bisa mengubah."' : ''}>
         </div>`
     ).join('');
 
@@ -1583,31 +1608,44 @@ function updateInfoBar() {
 // Isi otomatis (rekomendasi) dari stok warehouse sub-gudang utk barang yang sudah dihubungkan ke Bahan Baku.
 // Staff tetap harus cek fisik & boleh koreksi sebelum simpan.
 async function isiRekomendasiSubGudang() {
+    const bolehEdit = ['Owner','VIP'].includes(currentUser.role);
+    const tandai = (input, row, teks, merah) => {
+        const el = document.createElement('small');
+        el.style.cssText = merah ? 'color:#d32f2f;font-weight:700;font-size:11px;white-space:nowrap;' : 'color:var(--text-muted);font-size:10px;white-space:nowrap;';
+        el.textContent = teks;
+        if (merah) row.appendChild(el); else row.insertBefore(el, input);
+    };
+    let rek = [];
     try {
         const res = await fetch(`${API_BASE}?action=get_rekomendasi_stok_subgudang&cabang=${encodeURIComponent(cabangAktif)}`);
-        const rek = await res.json();
-        if (!Array.isArray(rek) || !rek.length) return;
-        const byNama = {};
-        rek.forEach(r => { byNama[(r.nama_item || '').toLowerCase().trim()] = r; });
-        let terisi = 0;
-        document.querySelectorAll('.pkp-qty').forEach(input => {
-            const r = byNama[(input.getAttribute('data-nama') || '').toLowerCase().trim()];
-            const row = input.closest('.pkp-row');
-            if (!r || !row) return;
+        rek = await res.json();
+    } catch (e) { rek = []; }
+    const byNama = {};
+    (Array.isArray(rek) ? rek : []).forEach(r => { byNama[(r.nama_item || '').toLowerCase().trim()] = r; });
+
+    let otomatis = 0;
+    document.querySelectorAll('.pkp-qty').forEach(input => {
+        const row = input.closest('.pkp-row');
+        if (!row) return;
+        const r = byNama[(input.getAttribute('data-nama') || '').toLowerCase().trim()];
+        if (r && r.auto && r.rekomendasi !== null && r.rekomendasi !== undefined) {
+            // AUTO: terisi otomatis & terkunci (kecuali Owner/VIP)
             input.value = r.rekomendasi;
-            terisi++;
-            const tag = document.createElement('small');
-            tag.style.cssText = 'color:var(--text-muted);font-size:10px;white-space:nowrap;';
+            if (!bolehEdit) { input.disabled = true; input.title = 'Terkunci (otomatis). Koreksi oleh Owner/VIP lewat History.'; }
+            let teks = 'auto dari warehouse';
             if (r.sumber === 'laporan_terakhir') {
                 const p = (r.tgl_terakhir || '').split('-');
-                tag.textContent = `auto dari laporan ${p.length === 3 ? p[2] + '/' + p[1] : 'terakhir'}`;
-            } else {
-                tag.textContent = 'auto dari warehouse';
+                teks = `auto dari laporan ${p.length === 3 ? p[2] + '/' + p[1] : 'terakhir'}`;
             }
-            row.insertBefore(tag, input);
-        });
-        if (terisi > 0) toast.info ? toast.info(`${terisi} barang terisi otomatis (warehouse / laporan sebelumnya). Cek fisik & koreksi bila perlu.`) : toast.success(`${terisi} barang terisi otomatis.`);
-    } catch (e) { /* gagal ambil rekomendasi: isian tetap manual */ }
+            tandai(input, row, teks + (bolehEdit ? '' : ' 🔒'), false);
+            otomatis++;
+        } else {
+            // BUKAN auto (atau auto tapi belum ada sumber data): mulai dari 0, staff hitung fisik
+            input.value = 0;
+            tandai(input, row, 'Cek Fisik Dulu!', true);
+        }
+    });
+    if (otomatis > 0) toast.info ? toast.info(`${otomatis} barang terisi otomatis (terkunci). Sisanya cek fisik dulu.`) : toast.success(`${otomatis} barang terisi otomatis.`);
 }
 
 function initModeInput(master) {

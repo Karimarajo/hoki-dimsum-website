@@ -124,7 +124,7 @@
         .grid-form button { grid-column: span 2; }
     }
     </style>
-  <script src="config.js?v=20261206"></script>
+  <script src="config.js?v=20261207"></script>
 </head>
 <body>
 
@@ -191,7 +191,12 @@
                     <label><input type="checkbox" id="bStokHarian" style="width:auto;"> Audit Stok Harian</label>
                 </div>
                 <div class="input-group">
-                    <label><input type="checkbox" id="bDimsum" style="width:auto;"> Dimsum <small style="color:var(--text-muted);font-weight:400;">(dikembalikan ke sub-gudang tiap tutup)</small></label>
+                    <label for="bModel">Model Awal Sub-gudang</label>
+                    <select id="bModel" style="width:100%;">
+                        <option value="manual">Tidak dihitung otomatis</option>
+                        <option value="ambil">Dikurangi stok yang diambil cabang</option>
+                        <option value="laku">Dikurangi Laku seluruh cabang (seperti Dimsum)</option>
+                    </select>
                 </div>
                 <button class="btn-simpan" onclick="simpanBahan()">💾 Simpan</button>
             </div>
@@ -207,11 +212,13 @@
                         <th>Satuan</th>
                         <th>Harga / Satuan</th>
                         <th>Audit Harian</th>
+                        <th>Model Awal Sub-gudang</th>
+                        <th>Barang di Stok Harian</th>
                         <th>Aksi</th>
                     </tr>
                 </thead>
                 <tbody id="tabelBahan">
-                    <tr><td colspan="7" style="text-align:center;padding:32px;color:var(--text-light);">Memuat data...</td></tr>
+                    <tr><td colspan="9" style="text-align:center;padding:32px;color:var(--text-light);">Memuat data...</td></tr>
                 </tbody>
             </table>
         </div>
@@ -241,6 +248,7 @@ if (!['Owner','VIP'].includes(currentUser.role)) window.location.href = 'dashboa
 
 let editId = null;
 let allBahan = [];
+let masterList = [];
 
 function toggleSidebar() {
     const sb = document.getElementById('sidebar');
@@ -427,8 +435,13 @@ function hitungHargaSatuan() {
 
 async function muatBahan() {
     try {
-        const res = await fetch(`${API_BASE}?action=get_bahan_baku`);
-        allBahan  = await res.json();
+        const [res, resM] = await Promise.all([
+            fetch(`${API_BASE}?action=get_bahan_baku`),
+            fetch(`${API_BASE}?action=get_master_stok`)
+        ]);
+        allBahan   = await res.json();
+        masterList = await resM.json().catch(() => []);
+        if (!Array.isArray(masterList)) masterList = [];
         renderTabel();
     } catch(e) { console.error(e); }
 }
@@ -436,20 +449,34 @@ async function muatBahan() {
 function renderTabel() {
     const tbody = document.getElementById('tabelBahan');
     if (!allBahan.length) {
-        tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:32px;color:var(--text-light);">Belum ada data bahan baku</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;padding:32px;color:var(--text-light);">Belum ada data bahan baku</td></tr>';
         return;
     }
     tbody.innerHTML = allBahan.map(b => {
         const hs = parseFloat(b.harga_satuan) || 0;
         const isStokHarian = parseInt(b.is_stok_harian) === 1;
         return `<tr>
-            <td><b>${b.nama}</b>${parseInt(b.is_dimsum) === 1 ? ' <small title="Dimsum: kembali ke sub-gudang tiap tutup">🥟</small>' : ''}</td>
+            <td><b>${b.nama}</b></td>
             <td class="mono">Rp ${parseFloat(b.harga).toLocaleString('id-ID')}</td>
             <td class="mono">${parseFloat(b.banyak).toLocaleString('id-ID')}</td>
             <td>${b.satuan}</td>
             <td class="mono red">Rp ${hs.toLocaleString('id-ID', {minimumFractionDigits:0, maximumFractionDigits:4})} <small style="color:var(--text-muted);font-weight:400;">/ ${b.satuan}</small></td>
             <td style="text-align:center;">
                 <input type="checkbox" ${isStokHarian ? 'checked' : ''} onchange="toggleStokHarian(${b.id}, this.checked)" title="Audit Stok Harian">
+            </td>
+            <td>
+                <select onchange="ubahModelAwal(${b.id}, this.value)" style="font-size:11px;padding:3px;max-width:150px;">
+                    <option value="manual" ${b.model_awal === 'manual' || !b.model_awal ? 'selected' : ''}>Tidak otomatis</option>
+                    <option value="ambil" ${b.model_awal === 'ambil' ? 'selected' : ''}>Kurangi diambil cabang</option>
+                    <option value="laku" ${b.model_awal === 'laku' ? 'selected' : ''}>Kurangi Laku cabang (Dimsum)</option>
+                </select>
+            </td>
+            <td>
+                <select onchange="hubungkanStokHarian(${b.id}, this.value)" style="font-size:11px;padding:3px;max-width:150px;">
+                    <option value="0">— belum terhubung —</option>
+                    ${masterList.map(m => `<option value="${m.id}" ${String(b.master_id) === String(m.id) ? 'selected' : ''}>${m.nama_item}</option>`).join('')}
+                </select>
+                ${(b.model_awal === 'ambil' || b.model_awal === 'laku') && !b.master_id ? '<div style="color:#d32f2f;font-size:10px;font-weight:700;margin-top:2px;">⚠ Belum terhubung: stok sub-gudang TIDAK akan terkurangi!</div>' : ''}
             </td>
             <td>
                 <button class="btn-edit-icon" onclick="siapkanEdit(${b.id})" title="Edit Data">✏️</button>
@@ -468,7 +495,7 @@ function siapkanEdit(id) {
     document.getElementById('bBanyak').value = b.banyak;
     document.getElementById('bSatuan').value = b.satuan;
     document.getElementById('bStokHarian').checked = parseInt(b.is_stok_harian) === 1;
-    document.getElementById('bDimsum').checked = parseInt(b.is_dimsum) === 1;
+    document.getElementById('bModel').value = b.model_awal || 'manual';
     hitungHargaSatuan();
     window.scrollTo({top:0, behavior:'smooth'});
     document.querySelector('.btn-simpan').innerText = '💾 Update';
@@ -484,7 +511,7 @@ async function simpanBahan() {
     if (!nama || !harga || !banyak || !satuan) return toast.warning('Lengkapi semua field!');
 
     const harga_satuan = harga / banyak;
-    const payload = { id: editId, nama, harga, banyak, satuan, harga_satuan, is_stok_harian: isStokHarian ? 1 : 0, is_dimsum: document.getElementById('bDimsum').checked ? 1 : 0 };
+    const payload = { id: editId, nama, harga, banyak, satuan, harga_satuan, is_stok_harian: isStokHarian ? 1 : 0, model_awal: document.getElementById('bModel').value };
 
     try {
         const res   = await fetch(`${API_BASE}?action=save_bahan_baku`, {
@@ -498,13 +525,43 @@ async function simpanBahan() {
             editId = null;
             ['bNama','bHarga','bBanyak','bSatuan','bHargaSatuan'].forEach(id => document.getElementById(id).value = '');
             document.getElementById('bStokHarian').checked = false;
-            document.getElementById('bDimsum').checked = false;
+            document.getElementById('bModel').value = 'manual';
             document.querySelector('.btn-simpan').innerText = '💾 Simpan';
             muatBahan();
         } else {
             toast.error('Gagal menyimpan!');
         }
     } catch(e) { toast.error('Gagal koneksi server!'); }
+}
+
+async function ubahModelAwal(id, model) {
+    const b = allBahan.find(x => x.id == id);
+    if (!b) return;
+    const payload = { id: b.id, nama: b.nama, harga: b.harga, banyak: b.banyak, satuan: b.satuan, harga_satuan: b.harga_satuan,
+                      is_stok_harian: parseInt(b.is_stok_harian) === 1 ? 1 : 0, model_awal: model };
+    try {
+        const res = await fetch(`${API_BASE}?action=save_bahan_baku`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+        });
+        const hasil = await res.json();
+        if (hasil.status === 'success') {
+            b.model_awal = model;
+            toast.success('Model awal diperbarui');
+            renderTabel();
+        } else { toast.error('Gagal menyimpan!'); muatBahan(); }
+    } catch (e) { toast.error('Gagal koneksi server!'); muatBahan(); }
+}
+
+async function hubungkanStokHarian(bahanId, masterId) {
+    try {
+        const res = await fetch(`${API_BASE}?action=set_bahan_master`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ bahan_id: bahanId, master_id: parseInt(masterId) || 0 })
+        });
+        const hasil = await res.json();
+        if (hasil.status === 'success') { toast.success('Hubungan diperbarui'); muatBahan(); }
+        else toast.error(hasil.message || 'Gagal menyimpan!');
+    } catch (e) { toast.error('Gagal koneksi server!'); }
 }
 
 async function toggleStokHarian(id, checked) {

@@ -322,6 +322,17 @@ if ($checkColDimsum && $checkColDimsum->num_rows === 0) {
     $conn->query("ALTER TABLE bahan_baku ADD COLUMN is_dimsum TINYINT(1) DEFAULT 0");
     $conn->query("UPDATE bahan_baku SET is_dimsum = 1 WHERE LOWER(nama) LIKE '%dimsum%'");
 }
+// Model "Awal" sub-gudang per bahan baku:
+//   manual = tidak dihitung otomatis (Laku cabang tetap mengurangi sub-gudang, seperti dulu)
+//   ambil  = sub-gudang DIKURANGI saat cabang mengambil stok (Stok Harian)
+//   laku   = seperti Dimsum: pengambilan tidak mengurangi, Awal sub-gudang dikurangi Laku seluruh cabang
+// is_dimsum disinkronkan = (model_awal = 'laku') supaya kode lama tetap jalan.
+$chkModelAwal = $conn->query("SHOW COLUMNS FROM bahan_baku LIKE 'model_awal'");
+if ($chkModelAwal && $chkModelAwal->num_rows === 0) {
+    $conn->query("ALTER TABLE bahan_baku ADD COLUMN model_awal VARCHAR(10) NOT NULL DEFAULT 'manual'");
+    $conn->query("UPDATE bahan_baku SET model_awal='laku' WHERE is_dimsum=1");
+    $conn->query("UPDATE bahan_baku SET model_awal='ambil' WHERE is_dimsum=0 AND is_stok_harian=1");
+}
 $conn->query("CREATE TABLE IF NOT EXISTS hpp_produk (
     id INT AUTO_INCREMENT PRIMARY KEY,
     nama_produk VARCHAR(150) DEFAULT '',
@@ -425,7 +436,7 @@ function hokiTipeLokasi($conn, $nama) {
 }
 
 // Pengambilan stok oleh CABANG dari sub-gudang (Stok Harian) -> KELUAR di sub-gudang (warehouse_ledger),
-// kecuali bahan baku bertanda Dimsum (dikembalikan tiap tutup; dikurangi lewat Laku di laporan penjualan).
+// hanya bahan baku ber-model 'ambil' (model 'laku'/Dimsum dikurangi lewat Laku; 'manual' tidak otomatis).
 // Idempoten per laporan stok: baris lama laporan yg sama dihapus dulu (dibatasi ke cabang + pola persis
 // "(report_id)", dan report_id wajib valid - jangan sampai LIKE '%%' menghapus semua ledger).
 // $items = null -> hanya hapus (dipakai saat laporan stok dihapus).
@@ -446,9 +457,9 @@ function hokiSinkronLedgerAmbil($conn, $rid, $cbRaw, $items, $tgl) {
         if ($bid > 0 && $q > 0) { $perBahan[$bid] = ($perBahan[$bid] ?? 0) + $q; }
     }
     foreach ($perBahan as $bid => $q) {
-        $rb = $conn->query("SELECT nama, satuan, is_dimsum FROM bahan_baku WHERE id=" . (int)$bid);
+        $rb = $conn->query("SELECT nama, satuan, model_awal FROM bahan_baku WHERE id=" . (int)$bid);
         $bb = $rb ? $rb->fetch_assoc() : null;
-        if (!$bb || (int)$bb['is_dimsum'] === 1) { continue; }
+        if (!$bb || $bb['model_awal'] !== 'ambil') { continue; }
         $sku = $conn->real_escape_string($bb['satuan'] ? "{$bb['nama']} ({$bb['satuan']})" : $bb['nama']);
         $cbE = $conn->real_escape_string($cbRaw);
         $ket = $conn->real_escape_string("Diambil cabang $cbRaw, Laporan Stok ($rid)");
@@ -457,6 +468,13 @@ function hokiSinkronLedgerAmbil($conn, $rid, $cbRaw, $items, $tgl) {
     }
 }
 
+// Barang Stok Harian yang isiannya di Input Laporan (sub-gudang) AUTO (terkunci utk staff) atau manual (hitung fisik).
+$chkAutoIsi = $conn->query("SHOW COLUMNS FROM stok_master LIKE 'auto_isi'");
+if ($chkAutoIsi && $chkAutoIsi->num_rows === 0) {
+    $conn->query("ALTER TABLE stok_master ADD COLUMN auto_isi TINYINT(1) NOT NULL DEFAULT 0");
+    // Awal: barang yang sudah terhubung ke bahan baku audit = auto
+    $conn->query("UPDATE stok_master m INNER JOIN bahan_baku b ON b.id = m.bahan_id AND b.is_stok_harian = 1 SET m.auto_isi = 1");
+}
 $conn->query("CREATE TABLE IF NOT EXISTS stok_history (
     id INT AUTO_INCREMENT PRIMARY KEY,
     waktu TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -1722,6 +1740,24 @@ switch ($action) {
         echo json_encode(["status"=>"success"]);
         break;
 
+    // Dari sisi Bahan Baku: tentukan barang Stok Harian yang terhubung (master_id 0 = lepas). 1 bahan = 1 barang.
+    case 'set_bahan_master':
+        $bid = (int)($input['bahan_id'] ?? 0);
+        $mid = (int)($input['master_id'] ?? 0);
+        if ($bid <= 0) { echo json_encode(["status"=>"error","message"=>"Bahan baku tidak valid"]); break; }
+        $conn->query("UPDATE stok_master SET bahan_id=NULL WHERE bahan_id=$bid");
+        if ($mid > 0) { $conn->query("UPDATE stok_master SET bahan_id=$bid WHERE id=$mid"); }
+        echo json_encode(["status"=>"success"]);
+        break;
+
+    // Barang Stok Harian: isian laporan sub-gudang AUTO (terkunci) atau manual (hitung fisik)
+    case 'set_master_auto':
+        $mid  = (int)($input['id'] ?? 0);
+        $auto = !empty($input['auto']) ? 1 : 0;
+        $conn->query("UPDATE stok_master SET auto_isi=$auto WHERE id=$mid");
+        echo json_encode(["status"=>"success"]);
+        break;
+
     case 'del_master_stok':
         $id = (int)($_GET['id'] ?? 0);
         $conn->query("DELETE FROM stok_master WHERE id=$id");
@@ -2032,10 +2068,10 @@ switch ($action) {
                 if ($laku > 0) {
                     $bahanIdItem = (int)($item['bahanId'] ?? 0);
                     $namaRaw     = trim($item['nama'] ?? '');
-                    $rbb = $bahanIdItem > 0 ? $conn->query("SELECT nama, satuan, is_dimsum FROM bahan_baku WHERE id=$bahanIdItem") : null;
+                    $rbb = $bahanIdItem > 0 ? $conn->query("SELECT nama, satuan, model_awal FROM bahan_baku WHERE id=$bahanIdItem") : null;
                     $bbRow = $rbb ? $rbb->fetch_assoc() : null;
                     if (!$bbRow) { $dilewati[] = $namaRaw; continue; }
-                    if ($cabangBiasa && (int)$bbRow['is_dimsum'] !== 1) { continue; }
+                    if ($cabangBiasa && $bbRow['model_awal'] === 'ambil') { continue; }
                     $satuanRaw = trim($bbRow['satuan'] ?? '');
                     $skuDisplay = $satuanRaw !== '' ? "{$bbRow['nama']} ($satuanRaw)" : $bbRow['nama'];
                     $namaItem = $conn->real_escape_string($skuDisplay);
@@ -2057,7 +2093,10 @@ switch ($action) {
 
     // ── BAHAN BAKU ────────────────────────────────────
     case 'get_bahan_baku':
-        $res = $conn->query("SELECT * FROM bahan_baku ORDER BY nama ASC");
+        $res = $conn->query("SELECT b.*,
+                (SELECT m.id FROM stok_master m WHERE m.bahan_id = b.id ORDER BY m.id LIMIT 1) AS master_id,
+                (SELECT m.nama_item FROM stok_master m WHERE m.bahan_id = b.id ORDER BY m.id LIMIT 1) AS master_nama
+                FROM bahan_baku b ORDER BY b.nama ASC");
         echo json_encode($res ? $res->fetch_all(MYSQLI_ASSOC) : []);
         break;
 
@@ -2073,6 +2112,11 @@ switch ($action) {
         // is_dimsum hanya diubah kalau dikirim (toggle audit dari tabel tidak menimpanya)
         $dimsumKirim = array_key_exists('is_dimsum', $input);
         $dimsum      = !empty($input['is_dimsum']) ? 1 : 0;
+        // model_awal (manual/ambil/laku) hanya diubah kalau dikirim; is_dimsum ikut disinkronkan
+        $modelKirim = array_key_exists('model_awal', $input) && in_array($input['model_awal'], ['manual','ambil','laku'], true);
+        $model      = $modelKirim ? $input['model_awal'] : 'manual';
+        if ($modelKirim) { $dimsumKirim = true; $dimsum = ($model === 'laku') ? 1 : 0; }
+        $modelSql = $modelKirim ? ", model_awal='$model'" : '';
 
         // Cegah nama bahan baku duplikat (case-insensitive) - dulu nama jadi identity key
         // string di warehouse_ledger.sku, dua bahan dgn nama sama (beda casing) bikin histori
@@ -2087,9 +2131,9 @@ switch ($action) {
         }
 
         if ($id > 0) {
-            $sql = "UPDATE bahan_baku SET nama='$nama', harga=$hrg, banyak=$byk, satuan='$sat', harga_satuan=$hs, is_stok_harian=$stokHarian" . ($dimsumKirim ? ", is_dimsum=$dimsum" : '') . " WHERE id=$id";
+            $sql = "UPDATE bahan_baku SET nama='$nama', harga=$hrg, banyak=$byk, satuan='$sat', harga_satuan=$hs, is_stok_harian=$stokHarian" . ($dimsumKirim ? ", is_dimsum=$dimsum" : '') . $modelSql . " WHERE id=$id";
         } else {
-            $sql = "INSERT INTO bahan_baku (nama, harga, banyak, satuan, harga_satuan, is_stok_harian, is_dimsum) VALUES ('$nama',$hrg,$byk,'$sat',$hs,$stokHarian,$dimsum)";
+            $sql = "INSERT INTO bahan_baku (nama, harga, banyak, satuan, harga_satuan, is_stok_harian, is_dimsum, model_awal) VALUES ('$nama',$hrg,$byk,'$sat',$hs,$stokHarian,$dimsum,'$model')";
         }
 
         if ($conn->query($sql)) {
@@ -3417,75 +3461,48 @@ switch ($action) {
         echo json_encode(array_slice(array_reverse($ev), 0, 150));
         break;
 
-    // Rekomendasi isian "Input Laporan Harian" Stok Harian utk SUB-GUDANG: stok warehouse sub-gudang per
-    // barang yang sudah dihubungkan ke Bahan Baku. Barang biasa sudah dikurangi pengambilan cabang di warehouse;
-    // dimsum tidak dikurangi pengambilan (kembali tiap tutup), hanya oleh Laku.
+    // Isian "Input Laporan Harian" Stok Harian utk SUB-GUDANG. Tiap barang master: flag auto (auto_isi) +
+    // nilai rekomendasi. Auto: terhubung ke bahan baku audit -> stok warehouse sub-gudang (barang 'ambil' sudah
+    // dikurangi pengambilan cabang; dimsum tidak dikurangi pengambilan), selain itu -> laporan stok sub-gudang
+    // sebelumnya. Bukan auto -> tidak ada nilai (staff hitung fisik).
     case 'get_rekomendasi_stok_subgudang':
         $nmSub = trim($_GET['cabang'] ?? '');
         if ($nmSub === '' || hokiTipeLokasi($conn, $nmSub) !== 'sub_gudang') { echo json_encode([]); break; }
-        $tglRek = (isset($_GET['tgl']) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $_GET['tgl'])) ? $_GET['tgl'] : date('Y-m-d');
+        $tglRek = (isset($_GET['tgl']) && preg_match('/^\\d{4}-\\d{2}-\\d{2}$/', $_GET['tgl'])) ? $_GET['tgl'] : date('Y-m-d');
 
-        // Stok warehouse per bahan_id
         $stokW = [];
         $rw = $conn->query("SELECT bahan_id, COALESCE(SUM(masuk),0) - COALESCE(SUM(keluar),0) AS sisa FROM warehouse_ledger WHERE bahan_id > 0 GROUP BY bahan_id");
         while ($rw && $r = $rw->fetch_assoc()) { $stokW[(int)$r['bahan_id']] = (float)$r['sisa']; }
 
-        // Cabang di bawah sub-gudang ini
-        $anak = [];
-        $stA = $conn->prepare("SELECT c.nama_cabang FROM hoki_cabang c INNER JOIN hoki_cabang p ON p.id = c.induk_id WHERE p.nama_cabang = ?");
-        $stA->bind_param('s', $nmSub);
-        $stA->execute();
-        $ra = $stA->get_result();
-        while ($ra && $r = $ra->fetch_assoc()) { $anak[] = "'" . $conn->real_escape_string($r['nama_cabang']) . "'"; }
-
-        // Peta barang Stok Harian (lowercase) -> bahan_id + penanda dimsum
-        $master = [];
-        $rm = $conn->query("SELECT m.nama_item, m.bahan_id, b.is_dimsum FROM stok_master m INNER JOIN bahan_baku b ON b.id = m.bahan_id AND b.is_stok_harian = 1");
-        while ($rm && $r = $rm->fetch_assoc()) {
-            $master[strtolower(trim($r['nama_item']))] = ['nama'=>$r['nama_item'], 'bahan_id'=>(int)$r['bahan_id'], 'dimsum'=>(int)$r['is_dimsum']];
-        }
-
-        // Pengambilan cabang-cabang hari ini per bahan_id
-        $ambil = [];
-        if ($anak) {
-            $rs = $conn->query("SELECT items_json FROM stok_history WHERE cabang IN (" . implode(',', $anak) . ") AND DATE(waktu) = '$tglRek'");
-            while ($rs && $r = $rs->fetch_assoc()) {
-                foreach ((json_decode($r['items_json'] ?? '[]', true) ?: []) as $it) {
-                    $mm = $master[strtolower(trim($it['item'] ?? ''))] ?? null;
-                    if ($mm) { $ambil[$mm['bahan_id']] = ($ambil[$mm['bahan_id']] ?? 0) + (float)($it['qty'] ?? 0); }
-                }
-            }
-        }
-
-        $out = [];
-        $dariWarehouse = [];
-        foreach ($master as $key => $m) {
-            $bid = $m['bahan_id'];
-            $stok = $stokW[$bid] ?? 0.0;
-            $amb  = $ambil[$bid] ?? 0.0;
-            $rek  = $stok; // dimsum juga TIDAK dikurangi pengambilan cabang (hanya berkurang lewat Laku di laporan penjualan)
-            $dariWarehouse[$key] = true;
-            $out[] = ['nama_item'=>$m['nama'], 'bahan_id'=>$bid, 'is_dimsum'=>$m['dimsum'], 'sumber'=>'warehouse',
-                      'stok_warehouse'=>$stok, 'diambil_cabang'=>0,
-                      'rekomendasi'=>max(0, (int)round($rek))];
-        }
-
-        // Barang lain (tidak terhubung ke bahan baku audit): isi dari laporan stok sub-gudang SEBELUMNYA
         $terakhir = [];
         $nmSubEsc = $conn->real_escape_string($nmSub);
         $rh = $conn->query("SELECT waktu, items_json FROM stok_history WHERE cabang='$nmSubEsc' AND DATE(waktu) < '$tglRek' ORDER BY waktu DESC LIMIT 30");
         while ($rh && $r = $rh->fetch_assoc()) {
             foreach ((json_decode($r['items_json'] ?? '[]', true) ?: []) as $it) {
                 $k = strtolower(trim($it['item'] ?? ''));
-                if ($k !== '' && !isset($terakhir[$k])) { $terakhir[$k] = ['qty'=>(float)($it['qty'] ?? 0), 'tgl'=>substr($r['waktu'], 0, 10), 'nama'=>$it['item']]; }
+                if ($k !== '' && !isset($terakhir[$k])) { $terakhir[$k] = ['qty'=>(float)($it['qty'] ?? 0), 'tgl'=>substr($r['waktu'], 0, 10)]; }
             }
         }
-        $rmAll = $conn->query("SELECT nama_item FROM stok_master");
-        while ($rmAll && $r = $rmAll->fetch_assoc()) {
+
+        $out = [];
+        $rm = $conn->query("SELECT m.id, m.nama_item, m.bahan_id, m.auto_isi, b.is_stok_harian, b.model_awal
+                            FROM stok_master m LEFT JOIN bahan_baku b ON b.id = m.bahan_id ORDER BY m.nama_item ASC");
+        while ($rm && $r = $rm->fetch_assoc()) {
             $k = strtolower(trim($r['nama_item']));
-            if (isset($dariWarehouse[$k]) || !isset($terakhir[$k])) { continue; }
-            $out[] = ['nama_item'=>$r['nama_item'], 'bahan_id'=>0, 'is_dimsum'=>0, 'sumber'=>'laporan_terakhir',
-                      'tgl_terakhir'=>$terakhir[$k]['tgl'], 'rekomendasi'=>max(0, (int)round($terakhir[$k]['qty']))];
+            $auto = (int)$r['auto_isi'] === 1;
+            $row = ['nama_item'=>$r['nama_item'], 'bahan_id'=>(int)$r['bahan_id'], 'auto'=>$auto, 'sumber'=>null, 'rekomendasi'=>null,
+                    'model_awal'=>$r['model_awal'], 'tgl_terakhir'=>null];
+            if ($auto) {
+                if ((int)$r['bahan_id'] > 0 && (int)$r['is_stok_harian'] === 1) {
+                    $row['sumber'] = 'warehouse';
+                    $row['rekomendasi'] = max(0, (int)round($stokW[(int)$r['bahan_id']] ?? 0));
+                } elseif (isset($terakhir[$k])) {
+                    $row['sumber'] = 'laporan_terakhir';
+                    $row['tgl_terakhir'] = $terakhir[$k]['tgl'];
+                    $row['rekomendasi'] = max(0, (int)round($terakhir[$k]['qty']));
+                }
+            }
+            $out[] = $row;
         }
         echo json_encode($out);
         break;
