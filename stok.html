@@ -1638,14 +1638,18 @@ async function isiRekomendasiSubGudang() {
                 teks = `auto dari laporan ${p.length === 3 ? p[2] + '/' + p[1] : 'terakhir'}`;
             }
             tandai(input, row, teks + (bolehEdit ? '' : ' 🔒'), false);
+            tandai(input, row, 'Cek Fisik Dulu!', true);   // barang AUTO: angka terisi otomatis, staff tetap cek fisik
             otomatis++;
-        } else {
-            // BUKAN auto (atau auto tapi belum ada sumber data): mulai dari 0, staff hitung fisik
+        } else if (r && r.auto) {
+            // Auto tapi belum ada sumber data: mulai dari 0 & bisa diisi, tetap cek fisik
             input.value = 0;
             tandai(input, row, 'Cek Fisik Dulu!', true);
+        } else {
+            // BUKAN auto: mulai dari 0, staff hitung sendiri (tanpa peringatan)
+            input.value = 0;
         }
     });
-    if (otomatis > 0) toast.info ? toast.info(`${otomatis} barang terisi otomatis (terkunci). Sisanya cek fisik dulu.`) : toast.success(`${otomatis} barang terisi otomatis.`);
+    if (otomatis > 0) toast.info ? toast.info(`${otomatis} barang terisi otomatis (terkunci). Cek fisik dulu sebelum simpan.`) : toast.success(`${otomatis} barang terisi otomatis.`);
 }
 
 function initModeInput(master) {
