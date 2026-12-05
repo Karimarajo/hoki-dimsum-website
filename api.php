@@ -3516,13 +3516,15 @@ switch ($action) {
         echo json_encode($out);
         break;
 
-    // Dimsum utk laporan penjualan SUB-GUDANG pada tanggal tertentu: total yang diambil cabang-cabangnya dan
-    // total Laku seluruh cabang (dari laporan penjualan mereka). Awal dimsum sub-gudang =
-    // absen pagi (stok dimsum, tidak dikurangi pengambilan) - laku seluruh cabang.
+    // Data utk Awal laporan penjualan SUB-GUDANG pada tanggal tertentu, dari cabang-cabang di bawahnya:
+    //  - model 'laku' (Dimsum): total Laku seluruh cabang (Awal = absen pagi - Laku cabang)
+    //  - model 'ambil'        : pengambilan cabang yang terjadi SESUDAH absen pagi sub-gudang disimpan
+    //                           (yang sebelumnya sudah tercermin di angka absen; yang sesudahnya harus dikurangkan)
+    // Juga mengembalikan rincian pengambilan (cabang, jam, jumlah) supaya mudah dicek kapan diambil.
     case 'get_dimsum_subgudang':
         $nmSub = trim($_GET['cabang'] ?? '');
-        $tgl   = (isset($_GET['tgl']) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $_GET['tgl'])) ? $_GET['tgl'] : date('Y-m-d');
-        if ($nmSub === '' || hokiTipeLokasi($conn, $nmSub) !== 'sub_gudang') { echo json_encode(["items"=>new stdClass(), "belum_lapor"=>[]]); break; }
+        $tgl   = (isset($_GET['tgl']) && preg_match('/^\\d{4}-\\d{2}-\\d{2}$/', $_GET['tgl'])) ? $_GET['tgl'] : date('Y-m-d');
+        if ($nmSub === '' || hokiTipeLokasi($conn, $nmSub) !== 'sub_gudang') { echo json_encode(["items"=>new stdClass(), "belum_lapor"=>[], "absen_waktu"=>null, "rincian"=>[]]); break; }
 
         $anak = [];
         $stA = $conn->prepare("SELECT c.nama_cabang FROM hoki_cabang c INNER JOIN hoki_cabang p ON p.id = c.induk_id WHERE p.nama_cabang = ?");
@@ -3531,24 +3533,39 @@ switch ($action) {
         $ra = $stA->get_result();
         while ($ra && $r = $ra->fetch_assoc()) { $anak[] = $r['nama_cabang']; }
 
-        $dimsumIds = [];
-        $rd = $conn->query("SELECT id FROM bahan_baku WHERE is_dimsum = 1");
-        while ($rd && $r = $rd->fetch_assoc()) { $dimsumIds[(int)$r['id']] = true; }
+        $kind = []; // bahan_id => 'laku' | 'ambil'
+        $rd = $conn->query("SELECT id, model_awal FROM bahan_baku WHERE model_awal IN ('laku','ambil')");
+        while ($rd && $r = $rd->fetch_assoc()) { $kind[(int)$r['id']] = $r['model_awal']; }
+        $namaBahan = [];
+        $rn = $conn->query("SELECT id, nama FROM bahan_baku");
+        while ($rn && $r = $rn->fetch_assoc()) { $namaBahan[(int)$r['id']] = $r['nama']; }
         $mapMaster = [];
         $rm = $conn->query("SELECT nama_item, bahan_id FROM stok_master WHERE bahan_id IS NOT NULL");
         while ($rm && $r = $rm->fetch_assoc()) { $mapMaster[strtolower(trim($r['nama_item']))] = (int)$r['bahan_id']; }
 
+        // Waktu absen pagi (laporan stok) terakhir milik sub-gudang pada tanggal tsb
+        $nmSubE = $conn->real_escape_string($nmSub);
+        $ab = $conn->query("SELECT MAX(waktu) AS w FROM stok_history WHERE cabang='$nmSubE' AND DATE(waktu)='$tgl'");
+        $abRow = $ab ? $ab->fetch_assoc() : null;
+        $absenWaktu = $abRow['w'] ?? null;
+
         $items = [];
+        $rincian = [];
         $sudahLapor = [];
         foreach ($anak as $nmA) {
             $e = $conn->real_escape_string($nmA);
-            $rs = $conn->query("SELECT items_json FROM stok_history WHERE cabang='$e' AND DATE(waktu)='$tgl'");
+            $rs = $conn->query("SELECT waktu, items_json FROM stok_history WHERE cabang='$e' AND DATE(waktu)='$tgl' ORDER BY waktu");
             while ($rs && $r = $rs->fetch_assoc()) {
                 foreach ((json_decode($r['items_json'] ?? '[]', true) ?: []) as $it) {
                     $bid = $mapMaster[strtolower(trim($it['item'] ?? ''))] ?? 0;
-                    if ($bid > 0 && isset($dimsumIds[$bid])) {
-                        if (!isset($items[$bid])) { $items[$bid] = ['diambil'=>0, 'laku'=>0]; }
-                        $items[$bid]['diambil'] += (float)($it['qty'] ?? 0);
+                    if ($bid <= 0 || !isset($kind[$bid])) { continue; }
+                    $q = (float)($it['qty'] ?? 0);
+                    if (!isset($items[$bid])) { $items[$bid] = ['model'=>$kind[$bid], 'diambil'=>0, 'laku'=>0, 'ambil_setelah_absen'=>0]; }
+                    $items[$bid]['diambil'] += $q;
+                    $setelah = ($absenWaktu !== null) && (strcmp($r['waktu'], $absenWaktu) > 0);
+                    if ($kind[$bid] === 'ambil' && $setelah) { $items[$bid]['ambil_setelah_absen'] += $q; }
+                    if ($kind[$bid] === 'ambil' && $q > 0) {
+                        $rincian[] = ['bahan_id'=>$bid, 'nama'=>$namaBahan[$bid] ?? '', 'cabang'=>$nmA, 'jam'=>substr($r['waktu'], 11, 5), 'qty'=>$q, 'setelah_absen'=>$setelah];
                     }
                 }
             }
@@ -3557,8 +3574,8 @@ switch ($action) {
                 $sudahLapor[$nmA] = true;
                 foreach ((json_decode($r['audit_json'] ?? '[]', true) ?: []) as $it) {
                     $bid = (int)($it['bahanId'] ?? 0);
-                    if ($bid > 0 && isset($dimsumIds[$bid])) {
-                        if (!isset($items[$bid])) { $items[$bid] = ['diambil'=>0, 'laku'=>0]; }
+                    if ($bid > 0 && ($kind[$bid] ?? '') === 'laku') {
+                        if (!isset($items[$bid])) { $items[$bid] = ['model'=>'laku', 'diambil'=>0, 'laku'=>0, 'ambil_setelah_absen'=>0]; }
                         $items[$bid]['laku'] += (float)($it['laku'] ?? 0);
                     }
                 }
@@ -3566,7 +3583,7 @@ switch ($action) {
         }
         $belum = [];
         foreach ($anak as $nmA) { if (empty($sudahLapor[$nmA])) { $belum[] = $nmA; } }
-        echo json_encode(["items"=>$items ? $items : new stdClass(), "belum_lapor"=>$belum]);
+        echo json_encode(["items"=>$items ? $items : new stdClass(), "belum_lapor"=>$belum, "absen_waktu"=>$absenWaktu, "rincian"=>$rincian]);
         break;
 
     case 'get_audit_items_master':

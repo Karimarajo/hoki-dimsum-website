@@ -617,7 +617,7 @@ async function loadDefaultAudit() {
         const allBahan = await res.json();
         const defaultAudit = allBahan
             .filter(b => parseInt(b.is_stok_harian) === 1)
-            .map(b => ({ id: b.nama, bahanId: parseInt(b.id), matchNama: b.nama, nama: b.nama, satuan: b.satuan, awal: 0, laku: 0, sisa: 0, isDefault: true, isDimsum: parseInt(b.is_dimsum) === 1 }));
+            .map(b => ({ id: b.nama, bahanId: parseInt(b.id), matchNama: b.nama, nama: b.nama, satuan: b.satuan, awal: 0, laku: 0, sisa: 0, isDefault: true, isDimsum: parseInt(b.is_dimsum) === 1, modelAwal: b.model_awal || 'manual' }));
         auditItems = defaultAudit;
     } catch (e) {
         console.error('Gagal memuat daftar audit stok harian dari bahan_baku', e);
@@ -897,13 +897,22 @@ async function fetchLaporanData() {
                 const dim = await resDim.json();
                 const dimItems = dim.items || {};
                 auditItems.forEach(it => {
-                    const d = it.isDimsum && it.bahanId ? dimItems[it.bahanId] : null;
-                    if (d) it.awal = it.awal - (parseFloat(d.laku) || 0);
+                    const d = it.bahanId ? dimItems[it.bahanId] : null;
+                    if (!d) return;
+                    if (it.isDimsum) it.awal = it.awal - (parseFloat(d.laku) || 0);
+                    // Model "Kurangi diambil cabang": pengambilan cabang SESUDAH absen pagi disimpan belum ada di angka absen
+                    else if (it.modelAwal === 'ambil') it.awal = it.awal - (parseFloat(d.ambil_setelah_absen) || 0);
                 });
+                const rinci = (dim.rincian || []);
+                const ambilSetelah = rinci.filter(r => r.setelah_absen);
                 const noteEl2 = document.getElementById('auditNote');
                 if (noteEl2) {
-                    noteEl2.textContent = 'Sub-gudang: Awal = angka absen pagi (sudah dikurangi stok yang diambil cabang). Dimsum: Awal = absen pagi − Laku seluruh cabang.'
-                        + ((dim.belum_lapor || []).length ? ` Cabang belum lapor penjualan: ${dim.belum_lapor.join(', ')} (Laku mereka belum terhitung).` : '');
+                    noteEl2.textContent = 'Sub-gudang: Awal = angka absen pagi; stok yang diambil cabang SESUDAH absen disimpan dikurangkan otomatis. Dimsum: Awal = absen pagi − Laku seluruh cabang.'
+                        + ((dim.belum_lapor || []).length ? ` Cabang belum lapor penjualan: ${dim.belum_lapor.join(', ')} (Laku mereka belum terhitung).` : '')
+                        + (rinci.length
+                            ? ` Diambil cabang hari ini (absen pagi disimpan ${dim.absen_waktu ? dim.absen_waktu.slice(11, 16) : 'belum ada'}): `
+                              + rinci.map(r => `${r.nama} ${r.cabang} ${r.qty} (${r.jam}${r.setelah_absen ? ', SESUDAH absen → dikurangkan' : ', sebelum absen'})`).join('; ') + '.'
+                            : '');
                 }
             } catch (_) { /* gagal: Awal dimsum tetap dari absen pagi, bisa dikoreksi manual */ }
         }
