@@ -987,7 +987,7 @@ async function fetchLaporanData() {
 }
 
 // Fungsi pembantu untuk render tabel omset agar bersih
-const LABEL_METODE = { QR_ONLINE: 'QR Online' };
+const LABEL_METODE = { QR_ONLINE: 'QR Online', GF: 'GoFood (GF)', GB: 'GrabFood (GB)', SF: 'ShopeeFood (SF)' };
 function renderOmsetTable() {
     let htmlM = '';
     for (let m in omzetPerMetode) {
@@ -1238,7 +1238,7 @@ function bukaDetail(rid) {
     for (let m in metode) {
         const isLocked = (m === 'CASH' || m === 'QRIS');
         htmlM += `<tr>
-            <td>${m}</td>
+            <td>${LABEL_METODE[m] || m}</td>
             <td>
                 ${isLocked 
                     ? `<span style="font-weight:700;">Rp ${parseInt(metode[m]).toLocaleString('id-ID')}</span>` 
